@@ -29,6 +29,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.node.TextNode;
+import com.openai.core.JsonField;
 import com.openai.core.JsonValue;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
@@ -117,6 +118,7 @@ class OpenAIClientTest {
         assertEquals(2, response.usage().get("completion_tokens"));
         assertEquals(9, response.usage().get("total_tokens"));
         assertEquals("chatcmpl_123", response.metadata().get("responseId"));
+        assertEquals(true, response.metadata().get(LLMResponse.USAGE_PRESENT));
 
         ChatCompletionCreateParams params = capturedParams.get();
         assertEquals("gpt-4o-mini", params.model().asString());
@@ -134,6 +136,30 @@ class OpenAIClientTest {
         assertTrue(params.messages().get(2).isUser());
         assertEquals(
                 "extract router", params.messages().get(2).asUser().content().asText());
+    }
+
+    @Test
+    void distinguishesMissingUsageFromProviderReportedZeroes() {
+        ChatCompletion noUsage = chatCompletion("{}").toBuilder()
+                .usage(JsonField.<CompletionUsage>ofNullable(null))
+                .build();
+        ChatCompletion zeroUsage = chatCompletion("{}").toBuilder()
+                .usage(CompletionUsage.builder()
+                        .promptTokens(0)
+                        .completionTokens(0)
+                        .totalTokens(0)
+                        .build())
+                .build();
+        OpenAIClient missing = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> noUsage);
+        OpenAIClient reported = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> zeroUsage);
+        LLMResponse missingResponse = missing.structured(List.of(), Map.of("type", "object"), null, null);
+        LLMResponse reportedResponse = reported.structured(List.of(), Map.of("type", "object"), null, null);
+        assertEquals(0, missingResponse.usage().get("prompt_tokens"));
+        assertEquals(0, reportedResponse.usage().get("prompt_tokens"));
+        assertEquals(false, missingResponse.metadata().get(LLMResponse.USAGE_PRESENT));
+        assertEquals(true, reportedResponse.metadata().get(LLMResponse.USAGE_PRESENT));
     }
 
     @Test

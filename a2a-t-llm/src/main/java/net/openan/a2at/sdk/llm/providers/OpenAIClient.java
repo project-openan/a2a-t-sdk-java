@@ -255,6 +255,7 @@ public class OpenAIClient implements LLMClient {
     private static Map<String, Object> mapMetadata(ChatCompletion response) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("responseId", response.id());
+        metadata.put(LLMResponse.USAGE_PRESENT, response.usage().isPresent());
         return metadata;
     }
 
