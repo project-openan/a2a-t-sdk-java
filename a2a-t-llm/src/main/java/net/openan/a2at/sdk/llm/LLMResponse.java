@@ -27,7 +27,11 @@ import java.util.Map;
  * @param content response content
  * @param model resolved model name
  * @param usage token usage summary
- * @param metadata extra response metadata
+ * @param metadata extra response metadata; when available, {@link #USAGE_PRESENT} indicates whether
+ *     the provider returned usage rather than leaving the value unknown
  * @since 2026-06
  */
-public record LLMResponse(String content, String model, Map<String, Integer> usage, Map<String, Object> metadata) {}
+public record LLMResponse(String content, String model, Map<String, Integer> usage, Map<String, Object> metadata) {
+    /** Metadata key indicating whether the provider actually returned token usage. */
+    public static final String USAGE_PRESENT = "usagePresent";
+}
