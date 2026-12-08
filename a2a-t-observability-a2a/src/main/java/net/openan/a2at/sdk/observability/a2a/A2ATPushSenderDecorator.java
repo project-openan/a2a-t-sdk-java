@@ -79,6 +79,9 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
         EventIds ids = extractIds(event, task);
         Span span = startPushSpan(event, task, ids);
         if (span == null) {
+            // span_filter drop or span creation failure: business flow continues and the push
+            // log still fires (log signal independent of the span).
+            logNotificationPush(task, event);
             return delegate.sendNotification(event, task);
         }
         boolean delivered;
@@ -120,7 +123,8 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
     private @Nullable Span startPushSpan(StreamingEventKind event, @Nullable Task task, EventIds ids) {
         try {
             Map<String, Object> attrs = pushFilterAttributes(event, ids);
-            if (!config.invokeSpanFilter(SPAN_SEND_PUSH_NOTIFICATION, attrs)) {
+            if (config.spanFilter() != null
+                    && !config.invokeSpanFilter(SPAN_SEND_PUSH_NOTIFICATION, attrs)) {
                 return null;
             }
             SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(SPAN_SEND_PUSH_NOTIFICATION)
@@ -134,8 +138,9 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
     }
 
     /**
-     * Filter snapshot mirroring the push span attributes: operation name, event kind, task/context
-     * ids, optional response payload, push url and config id resolved from the store (spec §12.5).
+     * Attribute map for the push span, doubling as the spanFilter snapshot: operation name, event
+     * kind, task/context ids, optional response payload, push url and config id resolved from the
+     * store (spec §12.3/§12.5).
      */
     private Map<String, Object> pushFilterAttributes(StreamingEventKind event, EventIds ids) {
         Map<String, Object> attrs = new LinkedHashMap<>();

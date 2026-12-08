@@ -180,7 +180,7 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
     private @Nullable Span startEntrySpan(String name, Object params, @Nullable ClientCallContext context) {
         boolean traceActive =
                 ObservabilityRuntime.isTraceEnabled() && config.traceEnabled() && config.enabled();
-        if (traceActive && !config.invokeSpanFilter(name,
+        if (traceActive && config.spanFilter() != null && !config.invokeSpanFilter(name,
                 A2AJavaAttributeExtractors.requestAttributes(name, params))) {
             LlmUsageStashHolder.clear();
             return null;
@@ -283,9 +283,10 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
                 Span eventSpan = null;
                 try {
                     if (ObservabilityRuntime.isTraceEnabled() && config.traceEnabled()
-                            && config.eventSpanEnabled() && config.invokeSpanFilter(
+                            && config.eventSpanEnabled()
+                            && (config.spanFilter() == null || config.invokeSpanFilter(
                                     observer.eventSpanName(),
-                                    A2AJavaAttributeExtractors.eventAttributes(event))) {
+                                    A2AJavaAttributeExtractors.eventAttributes(event)))) {
                         currentEvent.set(event);
                         eventSpan = observer.eventSpanBuilder(event).startSpan();
                     }
@@ -372,7 +373,8 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             return;
         }
         String spanName = operationName + A2ATAttributes.NEGOTIATION_SUFFIX;
-        if (config.invokeSpanFilter(spanName, negotiationFilterAttributes(spanName, message))) {
+        if (config.spanFilter() == null || config.invokeSpanFilter(
+                spanName, negotiationFilterAttributes(spanName, message))) {
             try {
                 SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(spanName).setSpanKind(SpanKind.CLIENT);
                 builder.setParent(entryContext.isValid()

@@ -192,7 +192,7 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
         }
         try {
             Map<String, Object> requestAttrs = A2AJavaAttributeExtractors.requestAttributes(name, params);
-            if (!config.invokeSpanFilter(name, requestAttrs)) {
+            if (config.spanFilter() != null && !config.invokeSpanFilter(name, requestAttrs)) {
                 return null;
             }
             SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(name)
@@ -310,9 +310,10 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
             Span eventSpan = null;
             try {
                 if (ObservabilityRuntime.isTraceEnabled() && config.traceEnabled()
-                        && config.eventSpanEnabled() && config.invokeSpanFilter(
+                        && config.eventSpanEnabled()
+                        && (config.spanFilter() == null || config.invokeSpanFilter(
                                 observer.eventSpanName(),
-                                A2AJavaAttributeExtractors.eventAttributes(event))) {
+                                A2AJavaAttributeExtractors.eventAttributes(event)))) {
                     currentEvent.set(event);
                     eventSpan = observer.eventSpanBuilder(event).startSpan();
                 }
@@ -391,7 +392,8 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
             return;
         }
         String spanName = operationName + A2ATAttributes.NEGOTIATION_SUFFIX;
-        if (config.invokeSpanFilter(spanName, negotiationFilterAttributes(spanName, message))) {
+        if (config.spanFilter() == null || config.invokeSpanFilter(
+                spanName, negotiationFilterAttributes(spanName, message))) {
             try {
                 SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(spanName).setSpanKind(SpanKind.SERVER);
                 builder.setParent(entryContext.isValid()

@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
@@ -45,6 +48,7 @@ import org.a2aproject.sdk.spec.TaskStatusUpdateEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 class A2ATPushSenderDecoratorTest {
 
@@ -54,6 +58,8 @@ class A2ATPushSenderDecoratorTest {
     private InMemorySpanExporter exporter;
     private SdkTracerProvider provider;
     private A2ATObservabilityConfig config;
+    private ListAppender<ILoggingEvent> logAppender;
+    private Logger a2aLogger;
 
     @BeforeEach
     void setUp() {
@@ -64,10 +70,16 @@ class A2ATPushSenderDecoratorTest {
                 .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
                 .build());
         config = A2ATObservabilityConfig.fromEnv();
+        a2aLogger = (Logger) LoggerFactory.getLogger("net.openan.a2at.sdk.observability");
+        logAppender = new ListAppender<>();
+        logAppender.start();
+        a2aLogger.addAppender(logAppender);
+        a2aLogger.setLevel(ch.qos.logback.classic.Level.DEBUG);
     }
 
     @AfterEach
     void tearDown() {
+        a2aLogger.detachAppender(logAppender);
         provider.close();
         GlobalOpenTelemetry.resetForTest();
     }
@@ -294,6 +306,9 @@ class A2ATPushSenderDecoratorTest {
         assertTrue(delegateCalled.get());
         assertTrue(exporter.getFinishedSpanItems().stream()
                 .noneMatch(d -> d.getName().equals(SPAN_NAME)));
+        assertTrue(logAppender.list.stream().anyMatch(e ->
+                        e.getFormattedMessage().contains("notification.push")),
+                "spanFilter gates span creation only; the push log still fires");
     }
 
     @Test

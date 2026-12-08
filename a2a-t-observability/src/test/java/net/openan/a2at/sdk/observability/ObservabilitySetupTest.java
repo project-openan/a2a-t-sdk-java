@@ -2,7 +2,6 @@ package net.openan.a2at.sdk.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -11,13 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.net.httpserver.HttpServer;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
-import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanKind;
-import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.samplers.Sampler;
-import io.opentelemetry.sdk.trace.samplers.SamplingDecision;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -340,11 +336,6 @@ class ObservabilitySetupTest {
         assertTrue(ObservabilitySetup.INSTALLED_PROVIDERS.isEmpty());
     }
 
-    private static SamplingDecision sample(Sampler sampler, String scopeName) {
-        return sampler.shouldSample(Context.root(), scopeName, "SendMessage", SpanKind.CLIENT,
-                Attributes.empty(), List.of()).getDecision();
-    }
-
     @Test
     void resolveSamplerReturnsNullWhenNeitherScopeNorSamplerConfigured() {
         assertNull(ObservabilitySetup.resolveSampler(A2ATObservabilityConfig.fromEnv()));
@@ -358,22 +349,14 @@ class ObservabilitySetupTest {
     }
 
     @Test
-    void resolveSamplerWrapsAllowlistDelegatingOnHitAndDroppingOnMiss() {
-        Sampler sampler = ObservabilitySetup.resolveSampler(
-                A2ATObservabilityConfig.builder().scopeAllowlist(List.of("a2at-observability")).build());
-        assertInstanceOf(ObservabilitySetup.ScopeAllowlistSampler.class, sampler);
-        assertEquals(SamplingDecision.RECORD_AND_SAMPLE, sample(sampler, "a2at-observability"));
-        assertEquals(SamplingDecision.DROP, sample(sampler, "other-scope"));
-    }
-
-    @Test
-    void resolveSamplerComposesAllowlistWithUserSampler() {
-        Sampler sampler = ObservabilitySetup.resolveSampler(A2ATObservabilityConfig.builder()
-                .scopeAllowlist(List.of("a2at-observability"))
-                .sampler(Sampler.alwaysOff())
-                .build());
-        assertEquals(SamplingDecision.DROP, sample(sampler, "a2at-observability"));
-        assertEquals(SamplingDecision.DROP, sample(sampler, "other-scope"));
+    void scopeAllowlistPermitsOnlyWhenScopeListedOrEmpty() {
+        assertTrue(ObservabilitySetup.scopeAllowlistPermits(A2ATObservabilityConfig.fromEnv()));
+        assertTrue(ObservabilitySetup.scopeAllowlistPermits(A2ATObservabilityConfig.builder()
+                .scopeAllowlist(List.of("a2at-observability")).build()));
+        assertFalse(ObservabilitySetup.scopeAllowlistPermits(A2ATObservabilityConfig.builder()
+                .scopeAllowlist(List.of("some-other-scope")).build()));
+        assertTrue(ObservabilitySetup.scopeAllowlistPermits(A2ATObservabilityConfig.builder()
+                .scopeAllowlist(List.of()).build()));
     }
 
     @Test
@@ -388,14 +371,32 @@ class ObservabilitySetupTest {
     }
 
     @Test
-    void setupAppliesScopeAllowlistSamplerToEndToEnd() {
+    void setupSkipsTracerProviderWhenScopeAllowlistExcludesA2atScope() {
         ObservabilitySetup.ensureConfigured(A2ATObservabilityConfig.builder()
-                .scopeAllowlist(List.of("a2at-observability"))
-                .sampler(Sampler.alwaysOff())
+                .scopeAllowlist(List.of("some-other-scope"))
                 .build());
         assertTrue(ObservabilitySetup.isConfigured());
+        assertTrue(GlobalOpenTelemetry.isSet());
+        assertTrue(ObservabilitySetup.INSTALLED_PROVIDERS.stream()
+                        .noneMatch(p -> p instanceof SdkTracerProvider),
+                "tracer provider must not be installed when the allowlist excludes a2at-observability");
         Span span = ObservabilityRuntime.tracer().spanBuilder("s").startSpan();
         assertFalse(span.isRecording());
+        span.end();
+    }
+
+    @Test
+    void setupKeepsTracerProviderWhenScopeAllowlistIncludesA2atScope() {
+        ObservabilitySetup.ensureConfigured(A2ATObservabilityConfig.builder()
+                .scopeAllowlist(List.of("a2at-observability"))
+                .sampler(Sampler.alwaysOn())
+                .build());
+        assertTrue(ObservabilitySetup.isConfigured());
+        assertTrue(ObservabilitySetup.INSTALLED_PROVIDERS.stream()
+                        .anyMatch(p -> p instanceof SdkTracerProvider),
+                "tracer provider must be installed when the allowlist includes a2at-observability");
+        Span span = ObservabilityRuntime.tracer().spanBuilder("s").startSpan();
+        assertTrue(span.isRecording());
         span.end();
     }
 }
