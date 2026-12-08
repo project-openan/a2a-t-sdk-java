@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import org.junit.jupiter.api.Test;
 
 class A2ATObservabilityConfigTest {
@@ -182,5 +183,62 @@ class A2ATObservabilityConfigTest {
         assertNull(A2ATObservabilityConfig.fromEnv().scopeAllowlist());
         assertNull(A2ATObservabilityConfig.fromEnv().sampler());
         assertNull(A2ATObservabilityConfig.fromEnv().spanFilter());
+    }
+
+    @Test
+    void attributeProviderDefaultsToNullAndCarriesThroughBuilder() {
+        assertNull(A2ATObservabilityConfig.fromEnv().attributeProvider());
+        BiFunction<String, Map<String, Object>, Map<String, Object>> provider = (name, attrs) -> Map.of();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().attributeProvider(provider).build();
+        assertSame(provider, config.attributeProvider());
+        assertSame(provider, config.toBuilder().build().attributeProvider());
+    }
+
+    @Test
+    void invokeAttributeProviderReturnsNullWhenAbsent() {
+        assertNull(A2ATObservabilityConfig.fromEnv().invokeAttributeProvider("SendMessage", Map.of("k", "v")));
+        assertNull(A2ATObservabilityConfig.fromEnv().invokeAttributeProvider("SendMessage", null));
+    }
+
+    @Test
+    void invokeAttributeProviderReceivesDefensiveSnapshotAndReturnsEntries() {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("k", "v");
+        List<String> names = new ArrayList<>();
+        List<Map<String, Object>> seen = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, snapshot) -> {
+                    names.add(name);
+                    seen.add(snapshot);
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("custom.thing", 7);
+                    return out;
+                })
+                .build();
+        Map<String, Object> result = config.invokeAttributeProvider("SendMessage", attrs);
+        assertEquals("SendMessage", names.get(0));
+        assertEquals(1, seen.size());
+        assertNotSame(attrs, seen.get(0));
+        assertEquals(Map.of("k", "v"), seen.get(0));
+        attrs.put("injected", "nope");
+        assertEquals(Map.of("k", "v"), seen.get(0));
+        assertEquals(Map.of("custom.thing", 7), result);
+        assertEquals(Map.of("custom.thing", 7), config.invokeAttributeProvider("SendMessage", null));
+    }
+
+    @Test
+    void invokeAttributeProviderSwallowsExceptionsAndNonMapReturns() {
+        A2ATObservabilityConfig throwing = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, attrs) -> {
+                    throw new IllegalStateException("boom");
+                })
+                .build();
+        assertNull(throwing.invokeAttributeProvider("SendMessage", Map.of("k", "v")));
+
+        @SuppressWarnings("unchecked")
+        BiFunction<String, Map<String, Object>, Map<String, Object>> raw =
+                (BiFunction<String, Map<String, Object>, Map<String, Object>>) (BiFunction) (name, attrs) -> "not-a-map";
+        A2ATObservabilityConfig nonMap = A2ATObservabilityConfig.builder().attributeProvider(raw).build();
+        assertNull(nonMap.invokeAttributeProvider("SendMessage", Map.of("k", "v")));
     }
 }

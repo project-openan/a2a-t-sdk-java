@@ -205,10 +205,12 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
             builder.setAttribute(A2ATAttributes.ATTR_SPAN_SIDE, SPAN_SIDE_SERVER);
             requestAttrs.forEach((key, value) -> setSpanAttribute(builder, key, value));
             if (params instanceof MessageSendParams p && p.message() != null) {
-                A2AJavaAttributeExtractors.applyMessageAttributes(builder, p.message(), false);
+                A2AJavaAttributeExtractors.applyMessageAttributes(builder, p.message());
                 applyBusinessAttributes(builder, p.message().metadata());
                 applyRegexAttributes(builder, p.message().metadata());
+                applyTemplateAttributes(builder, p.message().metadata());
             }
+            applyAttributeProvider(builder, name, requestAttrs);
             String transport = transportFromState(context);
             if (transport != null) {
                 builder.setAttribute(A2AJavaAttributes.OP_TRANSPORT, transport);
@@ -492,6 +494,37 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
                     .forEach((key, value) -> setSpanAttribute(builder, key, value));
         } catch (RuntimeException e) {
             LOG.warn("a2at: failed to apply regex attributes", e);
+        }
+    }
+
+    /** Template uri + negotiation type from message metadata (spec §12.6); absent keys omitted. */
+    private void applyTemplateAttributes(SpanBuilder builder, @Nullable Map<String, Object> metadata) {
+        if (metadata == null) {
+            return;
+        }
+        try {
+            String templateUri = A2AJavaAttributeExtractors.extractTemplateUri(metadata);
+            if (templateUri != null) {
+                builder.setAttribute(A2ATAttributes.ATTR_TEMPLATE_URI, templateUri);
+                String negotiationType = A2AJavaAttributeExtractors.negotiationTypeFromTemplateUri(templateUri);
+                if (negotiationType != null) {
+                    builder.setAttribute(A2ATAttributes.ATTR_NEGOTIATION_TYPE, negotiationType);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to apply template attributes", e);
+        }
+    }
+
+    /** Final request-attribute step: {@code config.attributeProvider} entries appended per key (spec §12.6). */
+    private void applyAttributeProvider(SpanBuilder builder, String spanName, Map<String, Object> requestAttrs) {
+        try {
+            Map<String, Object> extra = config.invokeAttributeProvider(spanName, requestAttrs);
+            if (extra != null) {
+                extra.forEach((key, value) -> setSpanAttribute(builder, String.valueOf(key), value));
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to apply attribute provider for span {}", spanName, e);
         }
     }
 

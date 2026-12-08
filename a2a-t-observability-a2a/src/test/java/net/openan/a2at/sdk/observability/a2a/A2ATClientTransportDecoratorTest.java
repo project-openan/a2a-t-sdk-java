@@ -180,6 +180,14 @@ class A2ATClientTransportDecoratorTest {
                 .build();
     }
 
+    private MessageSendParams paramsWithMetadata(Map<String, Object> metadata) {
+        return MessageSendParams.builder()
+                .message(Message.builder().parts(java.util.List.of(new TextPart("hi")))
+                        .messageId("m-1")
+                        .contextId("c-1").role(Message.Role.ROLE_USER).metadata(metadata).build())
+                .build();
+    }
+
     @Test
     void eventSpanDisabledSkipsEventSpansButKeepsEntryEndAndLogs() throws A2AClientException {
         A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().eventSpanEnabled(false).build();
@@ -296,5 +304,49 @@ class A2ATClientTransportDecoratorTest {
         assertTrue(logAppender.list.stream().anyMatch(e ->
                         e.getFormattedMessage().contains("task.status_changed")),
                 "spanFilter must not gate event logs");
+    }
+
+    @Test
+    void clientEntrySpanCarriesTemplateAttributes() throws A2AClientException {
+        A2ATClientTransportDecorator decorator = new A2ATClientTransportDecorator(new ScriptedTransport(),
+                A2ATObservabilityConfig.fromEnv());
+        decorator.sendMessage(paramsWithMetadata(
+                Map.of("templateUri", "Negotiation-T/target-negotiation/propose/v1")), context(null));
+
+        SpanData span = find("SendMessage");
+        assertEquals("Negotiation-T/target-negotiation/propose/v1",
+                span.getAttributes().get(AttributeKey.stringKey(A2ATAttributes.ATTR_TEMPLATE_URI)));
+        assertEquals("TARGET", span.getAttributes().get(AttributeKey.stringKey(
+                A2ATAttributes.ATTR_NEGOTIATION_TYPE)));
+    }
+
+    @Test
+    void attributeProviderAppendsEntriesOnClientEntrySpan() throws A2AClientException {
+        List<String> names = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, attrs) -> {
+                    names.add(name);
+                    return Map.of("custom.client", "x", "custom.count", 3);
+                })
+                .build();
+        A2ATClientTransportDecorator decorator = new A2ATClientTransportDecorator(new ScriptedTransport(), config);
+        decorator.sendMessage(params(), context(null));
+
+        SpanData span = find("SendMessage");
+        assertEquals("x", span.getAttributes().get(AttributeKey.stringKey("custom.client")));
+        assertEquals(3L, span.getAttributes().get(AttributeKey.longKey("custom.count")));
+        assertEquals("SendMessage", names.get(0));
+    }
+
+    @Test
+    void attributeProviderFailureKeepsClientSpan() throws A2AClientException {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, attrs) -> {
+                    throw new IllegalStateException("provider boom");
+                })
+                .build();
+        A2ATClientTransportDecorator decorator = new A2ATClientTransportDecorator(new ScriptedTransport(), config);
+        decorator.sendMessage(params(), context(null));
+        assertNotNull(find("SendMessage"));
     }
 }

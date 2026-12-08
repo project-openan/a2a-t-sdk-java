@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import net.openan.a2at.sdk.observability.A2ATAttributes;
 import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
 import org.a2aproject.sdk.server.ServerCallContext;
@@ -370,5 +371,73 @@ class A2ATRequestHandlerDecoratorTest {
         assertTrue(logAppender.list.stream().anyMatch(e ->
                         e.getFormattedMessage().contains("task.status_changed")),
                 "spanFilter must not gate event logs");
+    }
+
+    /** v1.2 §12.6: server entry spans gain message_id/role and the template.uri/negotiation.type pair. */
+    @Test
+    void serverEntrySpanGainsMessageIdRoleAndTemplateAttributes() {
+        MessageSendParams params = MessageSendParams.builder()
+                .message(Message.builder().parts(java.util.List.of(new org.a2aproject.sdk.spec.TextPart("hi")))
+                        .messageId("m-1").taskId("t-1").contextId("c-1").role(Message.Role.ROLE_USER)
+                        .metadata(Map.of("templateUri", "Negotiation-T/information-negotiation/propose/v1"))
+                        .build())
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), A2ATObservabilityConfig.fromEnv());
+        decorator.onMessageSend(params, contextWithHeaders(Map.of()));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals("m-1", span.getAttributes().get(AttributeKey.stringKey(A2AJavaAttributes.OP_MESSAGE_ID)));
+        assertEquals("ROLE_USER", span.getAttributes().get(AttributeKey.stringKey(A2AJavaAttributes.OP_ROLE)));
+        assertEquals("Negotiation-T/information-negotiation/propose/v1",
+                span.getAttributes().get(AttributeKey.stringKey(A2ATAttributes.ATTR_TEMPLATE_URI)));
+        assertEquals("INFORMATION", span.getAttributes().get(AttributeKey.stringKey(
+                A2ATAttributes.ATTR_NEGOTIATION_TYPE)));
+    }
+
+    @Test
+    void attributeProviderAppendsEntriesOnServerEntrySpan() {
+        List<String> names = new ArrayList<>();
+        List<Map<String, Object>> seen = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, attrs) -> {
+                    names.add(name);
+                    seen.add(attrs);
+                    return Map.of("custom.server", 42, "custom.role", "reviewer");
+                })
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(new ScriptedHandler(), config);
+        decorator.onMessageSend(params(), contextWithHeaders(Map.of()));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals(42L, span.getAttributes().get(AttributeKey.longKey("custom.server")));
+        assertEquals("reviewer", span.getAttributes().get(AttributeKey.stringKey("custom.role")));
+        assertEquals("SendMessage", names.get(0));
+        assertEquals("SendMessage", seen.get(0).get(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME));
+    }
+
+    @Test
+    void attributeProviderFailureAndNonMapReturnKeepServerSpan() {
+        A2ATObservabilityConfig throwing = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, attrs) -> {
+                    throw new IllegalStateException("provider boom");
+                })
+                .build();
+        new A2ATRequestHandlerDecorator(new ScriptedHandler(), throwing)
+                .onMessageSend(params(), contextWithHeaders(Map.of()));
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElse(null),
+                "bad providers must WARN and never lose the span");
+
+        @SuppressWarnings("unchecked")
+        BiFunction<String, Map<String, Object>, Map<String, Object>> raw =
+                (BiFunction<String, Map<String, Object>, Map<String, Object>>) (BiFunction) (name, attrs) -> "not-a-map";
+        A2ATObservabilityConfig nonMap = A2ATObservabilityConfig.builder().attributeProvider(raw).build();
+        new A2ATRequestHandlerDecorator(new ScriptedHandler(), nonMap)
+                .onMessageSend(params(), contextWithHeaders(Map.of()));
+        assertEquals(2, exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).count());
     }
 }

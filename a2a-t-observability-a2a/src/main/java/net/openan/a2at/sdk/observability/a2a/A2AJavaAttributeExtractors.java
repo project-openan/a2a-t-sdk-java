@@ -45,6 +45,12 @@ public final class A2AJavaAttributeExtractors {
     private static final String TRANSPORT_GRPC = "grpc";
     private static final String TRANSPORT_HTTP_JSON = "http_json";
 
+    private static final String TEMPLATE_URI_KEY = "templateUri";
+    private static final String TEMPLATE_URI_KEY_SUFFIX = "templateuri";
+    private static final String NEGOTIATION_TYPE_INFORMATION = "INFORMATION";
+    private static final String NEGOTIATION_TYPE_TARGET = "TARGET";
+    private static final String NEGOTIATION_TYPE_FEASIBILITY = "FEASIBILITY";
+
     private A2AJavaAttributeExtractors() {}
 
     /** Classifies one streaming event; unknown/null inputs yield {@link EventInfo#UNKNOWN}. */
@@ -133,11 +139,12 @@ public final class A2AJavaAttributeExtractors {
     }
 
     /**
-     * Applies message attributes: context_id/task_id/extensions/parts.number on both sides;
-     * message_id/role only client-side. The {@code gen_ai.agent.a2at.task.id} key is never
-     * written here — it is owned by the business-enhancement channel.
+     * Applies message attributes uniformly on both sides (spec v1.2 §12.6): context_id/task_id/
+     * extensions/parts.number/message_id/role — server entry spans gained message_id/role to
+     * match a2a-java 1.5.1 extras server decorator. The {@code gen_ai.agent.a2at.task.id} key is
+     * never written here — it is owned by the business-enhancement channel.
      */
-    public static void applyMessageAttributes(SpanBuilder span, @Nullable Message message, boolean clientSide) {
+    public static void applyMessageAttributes(SpanBuilder span, @Nullable Message message) {
         if (span == null || message == null) {
             return;
         }
@@ -152,14 +159,68 @@ public final class A2AJavaAttributeExtractors {
             if (parts != null) {
                 span.setAttribute(AttributeKey.longKey(A2AJavaAttributes.OP_PARTS_NUMBER), (long) parts.size());
             }
-            if (clientSide) {
-                setIfNotNull(span, A2AJavaAttributes.OP_MESSAGE_ID, message.messageId());
-                if (message.role() != null) {
-                    span.setAttribute(A2AJavaAttributes.OP_ROLE, message.role().name());
-                }
+            setIfNotNull(span, A2AJavaAttributes.OP_MESSAGE_ID, message.messageId());
+            if (message.role() != null) {
+                span.setAttribute(A2AJavaAttributes.OP_ROLE, message.role().name());
             }
         } catch (RuntimeException e) {
             LOG.warn("a2at: failed to apply a2a message attributes", e);
+        }
+    }
+
+    /**
+     * Template URI from message metadata (spec §12.6): the exact {@code templateUri} key first,
+     * then any key whose lowercase form ends with {@code templateuri}; empty/non-string values
+     * rejected; {@code null} when absent.
+     */
+    public static @Nullable String extractTemplateUri(@Nullable Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return null;
+        }
+        try {
+            Object exact = metadata.get(TEMPLATE_URI_KEY);
+            if (exact instanceof String s && !s.isEmpty()) {
+                return s;
+            }
+            for (Map.Entry<String, Object> entry : metadata.entrySet()) {
+                if (entry.getKey() == null || !(entry.getValue() instanceof String s) || s.isEmpty()) {
+                    continue;
+                }
+                if (entry.getKey().toLowerCase(Locale.ROOT).endsWith(TEMPLATE_URI_KEY_SUFFIX)) {
+                    return s;
+                }
+            }
+            return null;
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to extract template uri from metadata", e);
+            return null;
+        }
+    }
+
+    /**
+     * Negotiation type derived from a templateUri segment (spec §12.6): {@code
+     * information-negotiation} → INFORMATION, {@code target-negotiation} → TARGET,
+     * {@code feasibility-negotiation} → FEASIBILITY (case-insensitive); else {@code null}.
+     */
+    public static @Nullable String negotiationTypeFromTemplateUri(@Nullable String uri) {
+        if (uri == null) {
+            return null;
+        }
+        try {
+            String lower = uri.toLowerCase(Locale.ROOT);
+            if (lower.contains("information-negotiation")) {
+                return NEGOTIATION_TYPE_INFORMATION;
+            }
+            if (lower.contains("target-negotiation")) {
+                return NEGOTIATION_TYPE_TARGET;
+            }
+            if (lower.contains("feasibility-negotiation")) {
+                return NEGOTIATION_TYPE_FEASIBILITY;
+            }
+            return null;
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to derive negotiation type from template uri", e);
+            return null;
         }
     }
 

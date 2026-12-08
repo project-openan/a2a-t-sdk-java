@@ -198,7 +198,12 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             } else {
                 builder.setParent(Context.root());
             }
-            CallCore.writeClientCallAttributes(builder, clientCallFields(name, params), null);
+            ClientCallFields fields = clientCallFields(name, params);
+            CallCore.writeClientCallAttributes(builder, fields, null);
+            if (params instanceof MessageSendParams p && p.message() != null) {
+                applyTemplateAttributes(builder, p.message().metadata());
+            }
+            applyAttributeProvider(builder, name, fields);
             Span span = builder.startSpan();
             applyUsageAttributes(span);
             return span;
@@ -234,6 +239,41 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
         }
         return new ClientCallFields(name, taskId, contextId, messageId, role, extensions, partsCount,
                 A2AJavaAttributeExtractors.transportOf(delegate), metadata, config);
+    }
+
+    /** Template uri + negotiation type from message metadata (spec §12.6); absent keys omitted. */
+    private void applyTemplateAttributes(SpanBuilder builder, @Nullable Map<String, Object> metadata) {
+        if (metadata == null) {
+            return;
+        }
+        try {
+            String templateUri = A2AJavaAttributeExtractors.extractTemplateUri(metadata);
+            if (templateUri != null) {
+                builder.setAttribute(A2ATAttributes.ATTR_TEMPLATE_URI, templateUri);
+                String negotiationType = A2AJavaAttributeExtractors.negotiationTypeFromTemplateUri(templateUri);
+                if (negotiationType != null) {
+                    builder.setAttribute(A2ATAttributes.ATTR_NEGOTIATION_TYPE, negotiationType);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to apply template attributes", e);
+        }
+    }
+
+    /**
+     * Final request-attribute step (spec §12.6): {@code config.attributeProvider} receives the
+     * client request-attribute snapshot and its returned entries are appended per key.
+     */
+    private void applyAttributeProvider(SpanBuilder builder, String spanName, ClientCallFields fields) {
+        try {
+            Map<String, Object> extra = config.invokeAttributeProvider(spanName,
+                    CallCore.clientCallAttributeSnapshot(fields, null));
+            if (extra != null) {
+                extra.forEach((key, value) -> setSpanAttribute(builder, String.valueOf(key), value));
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to apply attribute provider for span {}", spanName, e);
+        }
     }
 
     private <T> T runSimple(String spanName, Object params, @Nullable ClientCallContext context, SpanFunction<T> call)
