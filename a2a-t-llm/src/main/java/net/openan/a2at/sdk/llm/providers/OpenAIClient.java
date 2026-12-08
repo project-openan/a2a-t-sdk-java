@@ -1,11 +1,15 @@
 package net.openan.a2at.sdk.llm.providers;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.openai.client.okhttp.OpenAIOkHttpClient;
+import com.openai.client.okhttp.OkHttpClient;
+import com.openai.core.ClientOptions;
+import com.openai.core.JsonValue;
+import com.openai.core.ObjectMappers;
 import com.openai.models.ReasoningEffort;
-import com.openai.models.ResponseFormatJsonObject;
+import com.openai.models.ResponseFormatJsonSchema;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionMessageParam;
@@ -25,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
@@ -45,6 +50,8 @@ public class OpenAIClient implements LLMClient {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
+    private static final ObjectMapper PROVIDER_OBJECT_MAPPER = ObjectMappers.jsonMapper();
+
     private static final Logger log = LoggerFactory.getLogger(OpenAIClient.class);
 
     /**
@@ -54,14 +61,19 @@ public class OpenAIClient implements LLMClient {
      */
     private static final Logger CALL_LOG = LoggerFactory.getLogger("net.openan.a2at.sdk.llm.call");
 
-    private static final String JSON_MODE_INSTRUCTION =
-            "Return a valid JSON object string. The output must be valid json. "
-                    + "Do not wrap the response in markdown code fences. "
-                    + "Do not include any explanation outside the JSON object.";
+    public static final String STRUCTURED_OUTPUT_SCHEMA_NAME = "structured_output";
+
+    private static final Consumer<Map<String, Object>> NO_REQUEST_OBSERVER = request -> {};
+
+    private static final Consumer<Map<String, Object>> NO_WIRE_REQUEST_OBSERVER = request -> {};
 
     private final LLMClientConfig config;
 
     private final BiFunction<LLMClientConfig, ChatCompletionCreateParams, ChatCompletion> executor;
+
+    private volatile Consumer<Map<String, Object>> requestObserver = NO_REQUEST_OBSERVER;
+
+    private volatile Consumer<Map<String, Object>> wireRequestObserver = NO_WIRE_REQUEST_OBSERVER;
 
     @SuppressWarnings("deprecation")
     private com.openai.client.OpenAIClient sdkClient;
@@ -79,6 +91,22 @@ public class OpenAIClient implements LLMClient {
         this.executor = executor == null ? this::executeWithSdk : executor;
     }
 
+    /**
+     * Observes the JSON SDK parameters immediately before invocation. A null observer disables observation. This hook
+     * does not observe transport retries or other requests created below the SDK method layer.
+     */
+    public void setRequestObserver(Consumer<Map<String, Object>> requestObserver) {
+        this.requestObserver = requestObserver == null ? NO_REQUEST_OBSERVER : requestObserver;
+    }
+
+    /**
+     * Observes each actual JSON HTTP request body submitted to the provider transport, including retries. A null
+     * observer disables observation. Observation failures never prevent the provider request.
+     */
+    public void setWireRequestObserver(Consumer<Map<String, Object>> wireRequestObserver) {
+        this.wireRequestObserver = wireRequestObserver == null ? NO_WIRE_REQUEST_OBSERVER : wireRequestObserver;
+    }
+
     @Override
     public LLMResponse structured(
             List<Map<String, String>> messages, Map<String, Object> jsonSchema, Double temperature, Integer maxTokens) {
@@ -86,12 +114,12 @@ public class OpenAIClient implements LLMClient {
             throw new LLMConfigError(config.provider() + " client requires a non-empty base_url");
         }
         ChatCompletionCreateParams params = buildStructuredParams(messages, jsonSchema, temperature, maxTokens);
+        notifyRequestObserver(params);
         long startNanos = System.nanoTime();
         boolean debugEnabled = CALL_LOG.isDebugEnabled();
         if (debugEnabled) {
             logRequest(
                     messages,
-                    jsonSchema,
                     params.messages().size(),
                     temperature == null ? config.temperature() : temperature,
                     maxTokens == null ? config.maxTokens() : maxTokens);
@@ -121,8 +149,8 @@ public class OpenAIClient implements LLMClient {
             List<Map<String, String>> messages, Map<String, Object> jsonSchema, Double temperature, Integer maxTokens) {
         ChatCompletionCreateParams.Builder builder = ChatCompletionCreateParams.builder()
                 .model(config.model())
-                .messages(buildStructuredMessages(messages, jsonSchema))
-                .responseFormat(ResponseFormatJsonObject.builder().build());
+                .messages(mapMessages(messages))
+                .jsonSchemaResponseFormat(jsonSchemaResponse(jsonSchema));
         Double resolvedTemperature = temperature == null ? config.temperature() : temperature;
         Integer resolvedMaxTokens = maxTokens == null ? config.maxTokens() : maxTokens;
         if (resolvedTemperature != null) {
@@ -137,15 +165,24 @@ public class OpenAIClient implements LLMClient {
         return builder.build();
     }
 
-    private List<ChatCompletionMessageParam> buildStructuredMessages(
-            List<Map<String, String>> messages, Map<String, Object> jsonSchema) {
-        List<ChatCompletionMessageParam> mappedMessages = new ArrayList<>();
-        mappedMessages.add(systemMessage(JSON_MODE_INSTRUCTION));
-        mappedMessages.add(systemMessage("Return JSON that conforms to this JSON schema: " + toJson(jsonSchema)));
+    private List<ChatCompletionMessageParam> mapMessages(List<Map<String, String>> messages) {
+        List<ChatCompletionMessageParam> mappedMessages = new ArrayList<>(messages.size());
         for (Map<String, String> message : messages) {
             mappedMessages.add(mapMessage(message));
         }
         return mappedMessages;
+    }
+
+    private static ResponseFormatJsonSchema.JsonSchema jsonSchemaResponse(Map<String, Object> jsonSchema) {
+        ResponseFormatJsonSchema.JsonSchema.Schema.Builder schema =
+                ResponseFormatJsonSchema.JsonSchema.Schema.builder();
+        if (jsonSchema != null) {
+            jsonSchema.forEach((key, value) -> schema.putAdditionalProperty(key, JsonValue.from(value)));
+        }
+        return ResponseFormatJsonSchema.JsonSchema.builder()
+                .name(STRUCTURED_OUTPUT_SCHEMA_NAME)
+                .schema(schema.build())
+                .build();
     }
 
     private static ChatCompletionMessageParam mapMessage(Map<String, String> message) {
@@ -322,18 +359,33 @@ public class OpenAIClient implements LLMClient {
         return metadata;
     }
 
+    private void notifyRequestObserver(ChatCompletionCreateParams params) {
+        Consumer<Map<String, Object>> observer = requestObserver;
+        if (observer == NO_REQUEST_OBSERVER) {
+            return;
+        }
+        try {
+            Map<String, Object> body = PROVIDER_OBJECT_MAPPER.readValue(
+                    PROVIDER_OBJECT_MAPPER.writeValueAsString(params._body()), new TypeReference<>() {});
+            observer.accept(body);
+        } catch (JsonProcessingException error) {
+            throw new LLMRuntimeError("Failed to serialize the OpenAI request body", error);
+        }
+    }
+
+    private void notifyWireRequestObserver(Map<String, Object> request) {
+        Consumer<Map<String, Object>> observer = wireRequestObserver;
+        if (observer != NO_WIRE_REQUEST_OBSERVER) {
+            observer.accept(request);
+        }
+    }
+
     private void logRequest(
             List<Map<String, String>> messages,
-            Map<String, Object> jsonSchema,
             int messageCount,
             Double resolvedTemperature,
             Integer resolvedMaxTokens) {
-        String schemaText = "Return JSON that conforms to this JSON schema: " + toJson(jsonSchema);
-        List<Map<String, String>> fullMessages = new ArrayList<>(messages.size() + 2);
-        fullMessages.add(Map.of("role", "system", "content", JSON_MODE_INSTRUCTION));
-        fullMessages.add(Map.of("role", "system", "content", schemaText));
-        fullMessages.addAll(messages);
-        String messagesJson = toJson(fullMessages);
+        String messagesJson = toJson(messages);
         CALL_LOG.debug(
                 "llm_call event=request ts={} provider={} model={} messages={} chars={} temperature={} max_tokens={}",
                 utcNow(),
@@ -404,18 +456,27 @@ public class OpenAIClient implements LLMClient {
     @SuppressWarnings("deprecation")
     private synchronized com.openai.client.OpenAIClient sdkClient(LLMClientConfig runtimeConfig) {
         if (sdkClient == null) {
-            OpenAIOkHttpClient.Builder builder =
-                    OpenAIOkHttpClient.builder().apiKey(runtimeConfig.apiKey()).baseUrl(runtimeConfig.baseUrl());
+            OkHttpClient.Builder transportBuilder = OkHttpClient.builder();
             if (runtimeConfig.disableSystemProxy()) {
-                builder.proxy(Proxy.NO_PROXY);
+                transportBuilder.proxy(Proxy.NO_PROXY);
             }
             if (!runtimeConfig.sslVerify()) {
-                applyInsecureTls(builder);
+                applyInsecureTls(transportBuilder);
             }
-            if (runtimeConfig.timeoutSeconds() != null && runtimeConfig.timeoutSeconds() > 0.0d) {
-                builder.timeout(Duration.ofMillis(Math.max(1L, Math.round(runtimeConfig.timeoutSeconds() * 1000.0d))));
+            Duration timeout = runtimeConfig.timeoutSeconds() != null && runtimeConfig.timeoutSeconds() > 0.0d
+                    ? Duration.ofMillis(Math.max(1L, Math.round(runtimeConfig.timeoutSeconds() * 1000.0d)))
+                    : null;
+            if (timeout != null) {
+                transportBuilder.timeout(timeout);
             }
-            sdkClient = builder.build();
+            ClientOptions.Builder clientOptions = ClientOptions.builder()
+                    .httpClient(new ObservingHttpClient(transportBuilder.build(), this::notifyWireRequestObserver))
+                    .apiKey(runtimeConfig.apiKey())
+                    .baseUrl(runtimeConfig.baseUrl());
+            if (timeout != null) {
+                clientOptions.timeout(timeout);
+            }
+            sdkClient = new com.openai.client.OpenAIClientImpl(clientOptions.build());
         }
         return sdkClient;
     }
@@ -426,7 +487,7 @@ public class OpenAIClient implements LLMClient {
      * <p>Only for controlled environments whose HTTPS endpoint cannot yet present a certificate trusted by the JVM.
      * Everything else on the connection keeps the OpenAI SDK defaults.
      */
-    private static void applyInsecureTls(OpenAIOkHttpClient.Builder builder) {
+    private static void applyInsecureTls(OkHttpClient.Builder builder) {
         X509TrustManager trustAllManager = new X509TrustManager() {
             @Override
             public void checkClientTrusted(X509Certificate[] chain, String authType) {}

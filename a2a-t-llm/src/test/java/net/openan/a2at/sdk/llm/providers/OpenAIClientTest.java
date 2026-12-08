@@ -75,7 +75,7 @@ class OpenAIClientTest {
     }
 
     @Test
-    void structuredBuildsJsonModePayloadAndParsesJsonObjectResponse() {
+    void structuredBuildsJsonSchemaPayloadAndPassesMessagesThrough() {
         AtomicReference<ChatCompletionCreateParams> capturedParams = new AtomicReference<>();
         OpenAIClient client =
                 new OpenAIClient(config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> {
@@ -103,18 +103,32 @@ class OpenAIClientTest {
         assertEquals("gpt-4o-mini", params.model().asString());
         assertEquals(0.25d, params.temperature().orElseThrow());
         assertEquals(9L, maxTokens(params).orElseThrow());
-        assertTrue(params.responseFormat().orElseThrow().isJsonObject());
+        assertTrue(params.responseFormat().orElseThrow().isJsonSchema());
         assertEquals(
-                "json_object",
-                params.responseFormat().orElseThrow().asJsonObject()._type().convert(String.class));
-        assertEquals(3, params.messages().size());
-        assertTrue(params.messages().get(0).isSystem());
-        assertTrue(params.messages().get(0).asSystem().content().asText().contains("JSON"));
-        assertTrue(params.messages().get(1).isSystem());
-        assertTrue(params.messages().get(1).asSystem().content().asText().contains("device_type"));
-        assertTrue(params.messages().get(2).isUser());
+                "json_schema",
+                params.responseFormat().orElseThrow().asJsonSchema()._type().convert(String.class));
         assertEquals(
-                "extract router", params.messages().get(2).asUser().content().asText());
+                "structured_output",
+                params.responseFormat()
+                        .orElseThrow()
+                        .asJsonSchema()
+                        .jsonSchema()
+                        .name());
+        assertEquals(
+                "object",
+                params.responseFormat()
+                        .orElseThrow()
+                        .asJsonSchema()
+                        .jsonSchema()
+                        .schema()
+                        .orElseThrow()
+                        ._additionalProperties()
+                        .get("type")
+                        .convert(String.class));
+        assertEquals(1, params.messages().size());
+        assertTrue(params.messages().get(0).isUser());
+        assertEquals(
+                "extract router", params.messages().get(0).asUser().content().asText());
     }
 
     @Test
@@ -144,6 +158,36 @@ class OpenAIClientTest {
 
         assertEquals(0.4d, capturedParams.get().temperature().orElseThrow());
         assertEquals(128L, maxTokens(capturedParams.get()).orElseThrow());
+    }
+
+    @Test
+    void requestObserverReceivesSerializedProviderRequestBody() {
+        AtomicReference<Map<String, Object>> observedRequest = new AtomicReference<>();
+        OpenAIClient client =
+                new OpenAIClient(config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> {
+                    return chatCompletion("{}");
+                });
+        client.setRequestObserver(observedRequest::set);
+
+        client.structured(List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), 0.2d, 9);
+
+        assertEquals(
+                Map.of(
+                        "model",
+                        "gpt-4o-mini",
+                        "messages",
+                        List.of(Map.of("role", "user", "content", "extract")),
+                        "response_format",
+                        Map.of(
+                                "type",
+                                "json_schema",
+                                "json_schema",
+                                Map.of("name", "structured_output", "schema", Map.of("type", "object"))),
+                        "temperature",
+                        0.2d,
+                        "max_tokens",
+                        9),
+                observedRequest.get());
     }
 
     @Test
@@ -328,7 +372,7 @@ class OpenAIClientTest {
                 requestLine,
                 "provider=openai",
                 "model=gpt-4o-mini",
-                "messages=3",
+                "messages=1",
                 "chars=",
                 "temperature=0.25",
                 "max_tokens=9");
@@ -370,11 +414,8 @@ class OpenAIClientTest {
                 .filter(line -> line.contains("event=request_body"))
                 .findFirst()
                 .orElseThrow();
-        assertContains(
-                requestBodyLine,
-                "extract the device type here please",
-                "device_type",
-                "Return a valid JSON object string");
+        assertContains(requestBodyLine, "extract the device type here please");
+        assertTrue(!requestBodyLine.contains("Return a valid JSON object string"));
         String responseBodyLine = messages.stream()
                 .filter(line -> line.contains("event=response_body"))
                 .findFirst()
