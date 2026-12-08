@@ -17,11 +17,23 @@ import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import net.openan.a2at.sdk.observability.A2ATAttributes;
 import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
+import org.a2aproject.sdk.client.http.A2AHttpClient;
+import org.a2aproject.sdk.client.http.A2AHttpResponse;
+import org.a2aproject.sdk.client.http.ServerSentEvent;
 import org.a2aproject.sdk.server.tasks.InMemoryPushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.PushNotificationConfigStore;
+import org.a2aproject.sdk.server.tasks.PushNotificationSender;
 import org.a2aproject.sdk.spec.ListTaskPushNotificationConfigsParams;
 import org.a2aproject.sdk.spec.ListTaskPushNotificationConfigsResult;
 import org.a2aproject.sdk.spec.Task;
@@ -194,5 +206,228 @@ class A2ATPushSenderDecoratorTest {
                 AttributeKey.stringKey(A2AJavaAttributes.OP_CONTEXT_ID)));
         assertEquals("https://callback.example/event", pushSpan.getAttributes().get(
                 AttributeKey.stringKey(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL)));
+    }
+
+    @Test
+    void asyncDispatchInjectsPendingTraceparentAndTaskIdAcrossThreads() throws Exception {
+        CapturingHttpClient capturing = new CapturingHttpClient();
+        A2ATPropagatingHttpClient propagating = new A2ATPropagatingHttpClient(capturing, null);
+        PushNotificationSender asyncDispatch = (e, t) -> {
+            try {
+                return CompletableFuture.supplyAsync(() -> {
+                    try {
+                        propagating.createPost().url("https://callback.example/push").body("{}").post();
+                        propagating.createPost().url("https://callback.example/push-2").body("{}").post();
+                    } catch (IOException | InterruptedException ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                    return true;
+                }).get();
+            } catch (InterruptedException | ExecutionException ex) {
+                if (ex instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new IllegalStateException(ex);
+            }
+        };
+        A2ATPushSenderDecorator decorator = new A2ATPushSenderDecorator(asyncDispatch, null, config, propagating);
+
+        assertTrue(decorator.sendNotification(event("t-async", "c-async"), task("t-async", "c-async")));
+
+        var pushSpan = span(SPAN_NAME);
+        String expectedTraceparent = "00-" + pushSpan.getSpanContext().getTraceId() + "-"
+                + pushSpan.getSpanContext().getSpanId() + "-"
+                + (pushSpan.getSpanContext().isSampled() ? "01" : "00");
+        assertEquals(2, capturing.ioHeaders.size());
+        for (Map<String, String> sent : capturing.ioHeaders) {
+            assertEquals(expectedTraceparent, sent.get("traceparent"));
+            assertEquals("t-async", sent.get(A2ATPropagatingHttpClient.TASK_ID_HEADER));
+        }
+    }
+
+    @Test
+    void pushInfoPairsConfigIdWithUrlFromSameEntry() {
+        TaskPushNotificationConfig first = TaskPushNotificationConfig.builder()
+                .id("cfg-first").taskId("t-pair").url("https://callback.example/first").build();
+        TaskPushNotificationConfig second = TaskPushNotificationConfig.builder()
+                .id("cfg-second").taskId("t-pair").url("https://callback.example/second").build();
+        PushNotificationConfigStore multiConfigStore = new PushNotificationConfigStore() {
+            @Override
+            public TaskPushNotificationConfig setInfo(TaskPushNotificationConfig pushConfig) {
+                return pushConfig;
+            }
+
+            @Override
+            public ListTaskPushNotificationConfigsResult getInfo(ListTaskPushNotificationConfigsParams params) {
+                return new ListTaskPushNotificationConfigsResult(List.of(first, second));
+            }
+
+            @Override
+            public void deleteInfo(String taskId, String pushConfigId) {
+            }
+        };
+        A2ATPushSenderDecorator decorator = new A2ATPushSenderDecorator((e, t) -> true, multiConfigStore, config);
+
+        assertTrue(decorator.sendNotification(event("t-pair", "c-pair"), task("t-pair", "c-pair")));
+
+        var pushSpan = span(SPAN_NAME);
+        assertEquals("https://callback.example/first", pushSpan.getAttributes().get(
+                AttributeKey.stringKey(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL)));
+        assertEquals("cfg-first", pushSpan.getAttributes().get(
+                AttributeKey.stringKey(A2AJavaAttributes.OP_CONFIG_ID)));
+    }
+
+    private static final class CapturingHttpClient implements A2AHttpClient {
+        final Queue<Map<String, String>> ioHeaders = new ConcurrentLinkedQueue<>();
+
+        @Override
+        public A2AHttpClient.GetBuilder createGet() {
+            return new CapturingGet(this);
+        }
+
+        @Override
+        public A2AHttpClient.PostBuilder createPost() {
+            return new CapturingPost(this);
+        }
+
+        @Override
+        public A2AHttpClient.DeleteBuilder createDelete() {
+            return new CapturingDelete(this);
+        }
+    }
+
+    private abstract static class CapturingBuilder<B extends A2AHttpClient.Builder<B>>
+            implements A2AHttpClient.Builder<B> {
+        final CapturingHttpClient client;
+        final Map<String, String> headers = new java.util.LinkedHashMap<>();
+
+        CapturingBuilder(CapturingHttpClient client) {
+            this.client = client;
+        }
+
+        void recordIo() {
+            client.ioHeaders.add(new java.util.LinkedHashMap<>(headers));
+        }
+
+        protected abstract B self();
+
+        @Override
+        public B url(String value) {
+            return self();
+        }
+
+        @Override
+        public B addHeaders(Map<String, String> values) {
+            values.forEach(headers::put);
+            return self();
+        }
+
+        @Override
+        public B addHeader(String name, String value) {
+            headers.put(name, value);
+            return self();
+        }
+    }
+
+    private static final class CapturingResponse implements A2AHttpResponse {
+        @Override
+        public int status() {
+            return 200;
+        }
+
+        @Override
+        public boolean success() {
+            return true;
+        }
+
+        @Override
+        public String body() {
+            return "";
+        }
+    }
+
+    private static final class CapturingGet extends CapturingBuilder<A2AHttpClient.GetBuilder>
+            implements A2AHttpClient.GetBuilder {
+        CapturingGet(CapturingHttpClient client) {
+            super(client);
+        }
+
+        @Override
+        protected A2AHttpClient.GetBuilder self() {
+            return this;
+        }
+
+        @Override
+        public A2AHttpClient.GetBuilder followRedirects(boolean value) {
+            return this;
+        }
+
+        @Override
+        public A2AHttpResponse get() throws IOException, InterruptedException {
+            recordIo();
+            return new CapturingResponse();
+        }
+
+        @Override
+        public CompletableFuture<Void> getAsyncSSE(Consumer<ServerSentEvent> onEvent,
+                Consumer<Throwable> onError, Runnable onComplete) throws IOException, InterruptedException {
+            recordIo();
+            onComplete.run();
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static final class CapturingPost extends CapturingBuilder<A2AHttpClient.PostBuilder>
+            implements A2AHttpClient.PostBuilder {
+        CapturingPost(CapturingHttpClient client) {
+            super(client);
+        }
+
+        @Override
+        protected A2AHttpClient.PostBuilder self() {
+            return this;
+        }
+
+        @Override
+        public A2AHttpClient.PostBuilder body(String value) {
+            return this;
+        }
+
+        @Override
+        public A2AHttpClient.PostBuilder followRedirects(boolean value) {
+            return this;
+        }
+
+        @Override
+        public A2AHttpResponse post() throws IOException, InterruptedException {
+            recordIo();
+            return new CapturingResponse();
+        }
+
+        @Override
+        public CompletableFuture<Void> postAsyncSSE(Consumer<ServerSentEvent> onEvent,
+                Consumer<Throwable> onError, Runnable onComplete) throws IOException, InterruptedException {
+            recordIo();
+            onComplete.run();
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static final class CapturingDelete extends CapturingBuilder<A2AHttpClient.DeleteBuilder>
+            implements A2AHttpClient.DeleteBuilder {
+        CapturingDelete(CapturingHttpClient client) {
+            super(client);
+        }
+
+        @Override
+        protected A2AHttpClient.DeleteBuilder self() {
+            return this;
+        }
+
+        @Override
+        public A2AHttpResponse delete() throws IOException, InterruptedException {
+            recordIo();
+            return new CapturingResponse();
+        }
     }
 }

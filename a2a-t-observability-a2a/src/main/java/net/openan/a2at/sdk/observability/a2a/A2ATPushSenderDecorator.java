@@ -11,6 +11,7 @@ import net.openan.a2at.sdk.observability.A2ATAttributes;
 import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
 import net.openan.a2at.sdk.observability.ObservabilityLogs;
 import net.openan.a2at.sdk.observability.ObservabilityRuntime;
+import net.openan.a2at.sdk.observability.TracePropagation;
 import org.a2aproject.sdk.server.tasks.PushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.PushNotificationSender;
 import org.a2aproject.sdk.spec.ListTaskPushNotificationConfigsParams;
@@ -30,9 +31,13 @@ import org.slf4j.event.Level;
  * Server push {@link PushNotificationSender} decorator mirroring a2a-java 1.5.1 extras semantics:
  * CLIENT {@code SendPushNotification} span (event kind, ids from task-or-event, sys-prop-gated
  * response payload) plus the a2at extension URL and config id attributes resolved from
- * {@link PushNotificationConfigStore} (query failure → attributes omitted). Around the delegate
- * send call the task id is exposed to {@link A2ATPropagatingHttpClient#TASK_ID_HOLDER} so a wired
- * propagating client can inject {@code a2at-task-id}; the holder is always cleared afterwards.
+ * {@link PushNotificationConfigStore} (query failure → attributes omitted; both taken from the
+ * first config entry that carries a url). When a {@link A2ATPropagatingHttpClient} is wired (4-arg
+ * constructor), the push span's traceparent and the task id are eagerly captured via
+ * {@link A2ATPropagatingHttpClient#setPendingInjection(String, String)} so its injected headers
+ * survive a2a-java {@code BasePushNotificationSender}'s ForkJoinPool dispatch (thread-bound
+ * context is invisible there); the pending injection is cleared in {@code finally}. The
+ * {@link A2ATPropagatingHttpClient#TASK_ID_HOLDER} set/clear is kept for synchronous senders.
  * Delegate failure (false or throw) → {@code error.type=delivery_failed} + ERROR; boolean
  * passthrough; {@code notification.push} log; all instrumentation guarded with a WARN.
  */
@@ -48,15 +53,22 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
     private final PushNotificationSender delegate;
     private final @Nullable PushNotificationConfigStore store;
     private final A2ATObservabilityConfig config;
+    private final @Nullable A2ATPropagatingHttpClient propagatingClient;
 
     public A2ATPushSenderDecorator(PushNotificationSender delegate, @Nullable PushNotificationConfigStore store,
             @Nullable A2ATObservabilityConfig config) {
+        this(delegate, store, config, null);
+    }
+
+    public A2ATPushSenderDecorator(PushNotificationSender delegate, @Nullable PushNotificationConfigStore store,
+            @Nullable A2ATObservabilityConfig config, @Nullable A2ATPropagatingHttpClient propagatingClient) {
         while (delegate instanceof A2ATPushSenderDecorator d) {
             delegate = d.delegate;
         }
         this.delegate = delegate;
         this.store = store;
         this.config = config == null ? A2ATObservabilityConfig.fromEnv() : config;
+        this.propagatingClient = propagatingClient;
     }
 
     @Override
@@ -71,6 +83,10 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
         }
         boolean delivered;
         try (var scope = openScope(span)) {
+            if (propagatingClient != null) {
+                propagatingClient.setPendingInjection(
+                        TracePropagation.traceparentFromSpanContext(span.getSpanContext()), ids.taskId());
+            }
             String taskId = ids.taskId();
             if (taskId != null) {
                 A2ATPropagatingHttpClient.TASK_ID_HOLDER.set(taskId);
@@ -78,7 +94,9 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
             try {
                 delivered = delegate.sendNotification(event, task);
             } finally {
-                A2ATPropagatingHttpClient.TASK_ID_HOLDER.remove();
+                if (taskId != null) {
+                    A2ATPropagatingHttpClient.TASK_ID_HOLDER.remove();
+                }
             }
             if (delivered) {
                 span.setStatus(StatusCode.OK);
@@ -91,6 +109,9 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
             throw e;
         } finally {
             span.end();
+            if (propagatingClient != null) {
+                propagatingClient.clearPendingInjection();
+            }
         }
         logNotificationPush(task, event);
         return delivered;
@@ -159,17 +180,13 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
             String url = null;
             String configId = null;
             for (TaskPushNotificationConfig config : result.configs()) {
-                if (config == null) {
-                    continue;
-                }
-                if (url == null && config.url() != null && !config.url().isEmpty()) {
+                if (config != null && config.url() != null && !config.url().isEmpty()) {
                     url = config.url();
-                }
-                if (configId == null && config.id() != null && !config.id().isEmpty()) {
                     configId = config.id();
+                    break;
                 }
             }
-            return url == null && configId == null ? null : new PushInfo(url, configId);
+            return url == null ? null : new PushInfo(url, configId);
         } catch (RuntimeException e) {
             LOG.warn("a2at: failed to resolve push notification config for task {}", taskId, e);
             return null;

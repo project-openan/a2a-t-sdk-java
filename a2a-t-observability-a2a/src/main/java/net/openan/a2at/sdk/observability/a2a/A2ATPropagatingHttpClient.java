@@ -1,10 +1,12 @@
 package net.openan.a2at.sdk.observability.a2a;
 
-import java.io.IOException;import java.util.HashSet;
+import java.io.IOException;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.openan.a2at.sdk.observability.A2ATCurrentSpan;
@@ -17,24 +19,29 @@ import org.a2aproject.sdk.client.http.ServerSentEvent;
 import org.jspecify.annotations.Nullable;
 
 /**
- * {@link A2AHttpClient} decorator injecting W3C {@code traceparent} (from the current a2at span) and
- * {@code a2at-task-id} headers into outgoing push notification HTTP requests. Mirrors the a2a-java
- * 1.5.1 {@code OpenTelemetryA2AHttpClient} delegate pattern: {@code create*} delegate to the wrapped
- * client and every returned builder is wrapped so that {@code traceparent} and {@code a2at-task-id}
- * are injected immediately before the actual IO call ({@code post/get/delete/postAsyncSSE/
- * getAsyncSSE}). No-overwrite: headers explicitly added through the wrapper are never replaced.
- * Observability runtime disabled → requests pass through untouched.
+ * {@link A2AHttpClient} decorator injecting W3C {@code traceparent} and {@code a2at-task-id} headers
+ * into outgoing push notification HTTP requests. Mirrors the a2a-java 1.5.1
+ * {@code OpenTelemetryA2AHttpClient} delegate pattern: {@code create*} delegate to the wrapped client
+ * and every returned builder is wrapped so that the headers are injected immediately before the
+ * actual IO call ({@code post/get/delete/postAsyncSSE/getAsyncSSE}). No-overwrite: headers
+ * explicitly added through the wrapper are never replaced. Observability runtime disabled →
+ * requests pass through untouched.
  *
- * <p>Traceparent comes from {@link CurrentSpans#current()} via
- * {@link TracePropagation#traceparentFromSpanContext} ({@code null}/invalid → omitted). The task id
- * is resolved from the constructor supplier first, falling back to {@link #TASK_ID_HOLDER}.
+ * <p>Header values resolve per IO call: the dynamically active span wins for {@code traceparent}
+ * ({@link CurrentSpans#current()} via {@link TracePropagation#traceparentFromSpanContext};
+ * {@code null}/invalid → omitted); otherwise the pending injection captured by
+ * {@link #setPendingInjection(String, String)} is used, and the same pending task id backs
+ * {@code a2at-task-id} when the constructor supplier and {@link #TASK_ID_HOLDER} (synchronous
+ * paths) yield nothing. Pending values are retained until
+ * {@link #clearPendingInjection()} — a2a-java {@code BasePushNotificationSender} dispatches push
+ * HTTP IO on {@code ForkJoinPool.commonPool()} where thread-bound context is invisible, and one
+ * send may fan out to several requests.
  *
  * <p>Wiring (user-side, see a2a-java {@code BasePushNotificationSender}): construct
  * {@code new A2ATPropagatingHttpClient(delegateClient, taskIdSupplier)}, pass it to
  * {@code BasePushNotificationSender(store, propagatingClient, validator)} and wrap that sender in
- * {@link A2ATPushSenderDecorator}. The decorator sets {@link #TASK_ID_HOLDER} around the delegate
- * send call. ThreadLocal caveat: injection only sees the task id when the HTTP call runs on the
- * thread that invoked {@code sendNotification} (e.g. synchronous executors, not async dispatch).
+ * {@link A2ATPushSenderDecorator} (4-arg constructor) which captures and clears the pending
+ * injection around each send.
  */
 public final class A2ATPropagatingHttpClient implements A2AHttpClient {
 
@@ -43,12 +50,17 @@ public final class A2ATPropagatingHttpClient implements A2AHttpClient {
 
     /**
      * Task id set by {@link A2ATPushSenderDecorator} around the delegate send call and cleared
-     * afterwards; may also be set by user wiring when no supplier is convenient.
+     * afterwards; serves synchronous wiring only (invisible on dispatch threads).
      */
     public static final ThreadLocal<@Nullable String> TASK_ID_HOLDER = new ThreadLocal<>();
 
     private final A2AHttpClient delegate;
     private final @Nullable Supplier<@Nullable String> taskIdSupplier;
+    private final AtomicReference<@Nullable PendingInjection> pendingInjection = new AtomicReference<>();
+
+    /** Values eagerly captured on the sending thread for injection from dispatch threads. */
+    private record PendingInjection(@Nullable String traceparent, @Nullable String taskId) {
+    }
 
     public A2ATPropagatingHttpClient(A2AHttpClient delegate, @Nullable Supplier<@Nullable String> taskIdSupplier) {
         while (delegate instanceof A2ATPropagatingHttpClient propagating) {
@@ -56,6 +68,20 @@ public final class A2ATPropagatingHttpClient implements A2AHttpClient {
         }
         this.delegate = delegate;
         this.taskIdSupplier = taskIdSupplier;
+    }
+
+    /**
+     * Stores the traceparent/taskId pair captured on the sending thread so IO calls dispatched onto
+     * other threads can inject them; retained (per-request no-overwrite still applies) until
+     * {@link #clearPendingInjection()} so one send can fan out to multiple requests.
+     */
+    public void setPendingInjection(@Nullable String traceparent, @Nullable String taskId) {
+        pendingInjection.set(new PendingInjection(traceparent, taskId));
+    }
+
+    /** Clears the pending injection once the send window completes. */
+    public void clearPendingInjection() {
+        pendingInjection.set(null);
     }
 
     @Override
@@ -121,24 +147,45 @@ public final class A2ATPropagatingHttpClient implements A2AHttpClient {
             if (!ObservabilityRuntime.isTraceEnabled()) {
                 return;
             }
+            PendingInjection pending = pendingInjection.get();
             if (!seenHeaderNames.contains(TracePropagation.TRACEPARENT_HEADER)) {
-                A2ATCurrentSpan current = CurrentSpans.current();
-                if (current != null) {
-                    String traceparent = current.traceparent();
-                    if (traceparent != null) {
-                        delegate.addHeader(TracePropagation.TRACEPARENT_HEADER, traceparent);
-                        seenHeaderNames.add(TracePropagation.TRACEPARENT_HEADER);
-                    }
+                String traceparent = traceparentOrPending(pending);
+                if (traceparent != null) {
+                    delegate.addHeader(TracePropagation.TRACEPARENT_HEADER, traceparent);
+                    seenHeaderNames.add(TracePropagation.TRACEPARENT_HEADER);
                 }
             }
             if (!seenHeaderNames.contains(TASK_ID_HEADER)) {
-                String taskId = effectiveTaskId();
+                String taskId = effectiveTaskIdOrPending(pending);
                 if (taskId != null) {
                     delegate.addHeader(TASK_ID_HEADER, taskId);
                     seenHeaderNames.add(TASK_ID_HEADER);
                 }
             }
         }
+    }
+
+    /**
+     * Dynamically active span wins; otherwise the pending value captured on the sending thread.
+     */
+    private @Nullable String traceparentOrPending(@Nullable PendingInjection pending) {
+        A2ATCurrentSpan current = CurrentSpans.current();
+        if (current != null) {
+            String dynamic = current.traceparent();
+            if (dynamic != null) {
+                return dynamic;
+            }
+        }
+        return pending == null ? null : pending.traceparent();
+    }
+
+    /** Synchronous mechanisms (supplier, then {@link #TASK_ID_HOLDER}) win; pending is the fallback. */
+    private @Nullable String effectiveTaskIdOrPending(@Nullable PendingInjection pending) {
+        String sync = effectiveTaskId();
+        if (sync != null) {
+            return sync;
+        }
+        return pending == null ? null : pending.taskId();
     }
 
     private final class WrappingGetBuilder extends WrappingBuilder<A2AHttpClient.GetBuilder>
