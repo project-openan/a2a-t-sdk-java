@@ -5,6 +5,7 @@ import io.opentelemetry.api.trace.SpanBuilder;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,6 +20,9 @@ public final class A2ATSpan implements AutoCloseable {
     private final SpanKind kind;
     private final Map<String, Object> attributes = new LinkedHashMap<>();
     private final List<SpanContext> pendingLinks = new ArrayList<>();
+    private @Nullable Context parentContext;
+    private @Nullable SpanContext parentFromTraceparent;
+    private boolean parentTraceparentGiven;
     private @Nullable Span span;
     private @Nullable Scope scope;
     private boolean opened;
@@ -32,6 +36,28 @@ public final class A2ATSpan implements AutoCloseable {
     public A2ATSpan(String name, SpanKind kind) {
         this.name = name;
         this.kind = kind;
+    }
+
+    /** Sets the explicit parent context for {@link #open()}; conflicts with {@link #parentTraceparent(String)}. */
+    public A2ATSpan context(Context parentContext) {
+        if (parentTraceparentGiven) {
+            throw new IllegalArgumentException("context and parentTraceparent are mutually exclusive");
+        }
+        this.parentContext = parentContext;
+        return this;
+    }
+
+    /**
+     * Continues the trace identified by a W3C traceparent. Invalid values are not rejected here;
+     * {@link #open()} then falls back to the ambient parent. Conflicts with {@link #context(Context)}.
+     */
+    public A2ATSpan parentTraceparent(@Nullable String traceparent) {
+        if (parentContext != null) {
+            throw new IllegalArgumentException("context and parentTraceparent are mutually exclusive");
+        }
+        parentTraceparentGiven = true;
+        parentFromTraceparent = TracePropagation.spanContextFromTraceparent(traceparent);
+        return this;
     }
 
     public A2ATSpan setAttribute(String key, Object value) {
@@ -56,6 +82,33 @@ public final class A2ATSpan implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Links the span identified by a W3C traceparent: queued before {@link #open()}, attached while
+     * recording, ignored after close or for invalid input. See {@link #addLinkTraceparent(String)}.
+     */
+    public A2ATSpan linkTraceparents(String... traceparents) {
+        if (traceparents != null) {
+            for (String traceparent : traceparents) {
+                addLinkTraceparent(traceparent);
+            }
+        }
+        return this;
+    }
+
+    /** Single-traceparent variant of {@link #linkTraceparents(String...)} usable at any lifecycle point. */
+    public A2ATSpan addLinkTraceparent(@Nullable String traceparent) {
+        SpanContext context = TracePropagation.spanContextFromTraceparent(traceparent);
+        if (context == null) {
+            return this;
+        }
+        if (!opened) {
+            pendingLinks.add(context);
+        } else if (span != null && span.isRecording()) {
+            span.addLink(context);
+        }
+        return this;
+    }
+
     /** Starts the span and makes it current; idempotent-guarded, absorbs when trace is off. */
     public A2ATSpan open() {
         if (opened) {
@@ -66,6 +119,11 @@ public final class A2ATSpan implements AutoCloseable {
             return this;
         }
         SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(name).setSpanKind(kind);
+        if (parentFromTraceparent != null) {
+            builder.setParent(Context.root().with(Span.wrap(parentFromTraceparent)));
+        } else if (parentContext != null) {
+            builder.setParent(parentContext);
+        }
         for (SpanContext link : pendingLinks) {
             builder.addLink(link);
         }
@@ -108,6 +166,11 @@ public final class A2ATSpan implements AutoCloseable {
 
     public SpanContext spanContext() {
         return span != null ? span.getSpanContext() : SpanContext.getInvalid();
+    }
+
+    /** Read-only traceparent view; {@code null} before open or when the span context is invalid. */
+    public @Nullable String traceparent() {
+        return TracePropagation.traceparentFromSpanContext(spanContext());
     }
 
     @Override

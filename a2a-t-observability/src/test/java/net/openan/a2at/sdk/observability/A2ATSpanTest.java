@@ -8,7 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
@@ -20,6 +23,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class A2ATSpanTest {
+
+    private static final String REMOTE_TRACE_ID = "0123456789abcdef0123456789abcdef";
+    private static final String REMOTE_SPAN_ID = "0123456789abcdef";
+    private static final String REMOTE_TP = "00-" + REMOTE_TRACE_ID + "-" + REMOTE_SPAN_ID + "-01";
 
     private InMemorySpanExporter exporter;
     private SdkTracerProvider provider;
@@ -111,6 +118,117 @@ class A2ATSpanTest {
             assertEquals(32, current.traceId().length());
             assertEquals(16, current.spanId().length());
             current.setAttribute("cur", "x");
+            assertNotNull(current.traceparent());
+            assertEquals(span.traceparent(), current.traceparent());
         }
+    }
+
+    @Test
+    void parentTraceparentContinuesRemoteTrace() {
+        try (A2ATSpan span = new A2ATSpan("continued").parentTraceparent(REMOTE_TP).open()) {
+            assertEquals(REMOTE_TRACE_ID, span.spanContext().getTraceId());
+        }
+        SpanData ended = finished("continued");
+        assertEquals(REMOTE_TRACE_ID, ended.getTraceId());
+        assertEquals(REMOTE_SPAN_ID, ended.getParentSpanContext().getSpanId());
+    }
+
+    @Test
+    void invalidParentTraceparentFallsBackToAmbient() {
+        try (A2ATSpan ambient = new A2ATSpan("ambient").open()) {
+            String ambientTraceId = ambient.spanContext().getTraceId();
+            try (A2ATSpan child = new A2ATSpan("continued.bad")
+                    .parentTraceparent("not-a-traceparent")
+                    .open()) {
+                assertEquals(ambientTraceId, child.spanContext().getTraceId());
+            }
+            assertEquals(
+                    ambient.spanContext().getSpanId(),
+                    finished("continued.bad").getParentSpanContext().getSpanId());
+        }
+    }
+
+    @Test
+    void parentTraceparentRejectsConflictWithContext() {
+        A2ATSpan contextFirst = new A2ATSpan("conflict.ctx").context(Context.root());
+        assertThrows(IllegalArgumentException.class, () -> contextFirst.parentTraceparent(REMOTE_TP));
+        A2ATSpan traceparentFirst = new A2ATSpan("conflict.tp").parentTraceparent(REMOTE_TP);
+        assertThrows(IllegalArgumentException.class, () -> traceparentFirst.context(Context.root()));
+    }
+
+    @Test
+    void explicitContextSetsParent() {
+        try (A2ATSpan ambient = new A2ATSpan("ambient").open()) {
+            SpanContext parent = ambient.spanContext();
+            try (A2ATSpan child = new A2ATSpan("continued.ctx")
+                    .context(Context.root().with(Span.wrap(parent)))
+                    .open()) {
+                assertEquals(parent.getTraceId(), child.spanContext().getTraceId());
+            }
+            assertEquals(parent.getSpanId(), finished("continued.ctx").getParentSpanContext().getSpanId());
+        }
+    }
+
+    @Test
+    void linkTraceparentsQueueBeforeOpenAndIgnoreInvalid() {
+        try (A2ATSpan entry = new A2ATSpan("entry").open()) {
+            String entryTp = entry.traceparent();
+            assertNotNull(entryTp);
+            try (A2ATSpan child = new A2ATSpan("linked").linkTraceparents(entryTp, "bogus").open()) {
+                // links queued at construction time
+            }
+            SpanData linked = finished("linked");
+            assertEquals(1, linked.getLinks().size());
+            assertEquals(
+                    entry.spanContext().getSpanId(), linked.getLinks().get(0).getSpanContext().getSpanId());
+            assertEquals(
+                    entry.spanContext().getTraceId(), linked.getLinks().get(0).getSpanContext().getTraceId());
+        }
+    }
+
+    @Test
+    void addLinkTraceparentFollowsLifecycle() {
+        try (A2ATSpan entry = new A2ATSpan("entry").open()) {
+            String entryTp = entry.traceparent();
+            assertNotNull(entryTp);
+
+            A2ATSpan pending = new A2ATSpan("link.pending").addLinkTraceparent(entryTp).open();
+            pending.close();
+
+            A2ATSpan live = new A2ATSpan("link.live").open();
+            live.addLinkTraceparent(entryTp);
+            live.close();
+
+            A2ATSpan ended = new A2ATSpan("link.ended").open();
+            ended.close();
+            ended.addLinkTraceparent(entryTp);
+
+            A2ATSpan invalid = new A2ATSpan("link.invalid").addLinkTraceparent("bogus").open();
+            invalid.close();
+        }
+        assertEquals(1, finished("link.pending").getLinks().size());
+        assertEquals(1, finished("link.live").getLinks().size());
+        assertEquals(0, finished("link.ended").getLinks().size());
+        assertEquals(0, finished("link.invalid").getLinks().size());
+    }
+
+    @Test
+    void traceparentIsReadOnlyViewOfSpanContext() {
+        A2ATSpan span = new A2ATSpan("readout");
+        assertNull(span.traceparent());
+        try (A2ATSpan opened = span.open()) {
+            SpanContext context = opened.spanContext();
+            assertEquals(
+                    "00-" + context.getTraceId() + "-" + context.getSpanId() + "-"
+                            + (context.isSampled() ? "01" : "00"),
+                    opened.traceparent());
+        }
+    }
+
+    private SpanData finished(String name) {
+        return exporter.getFinishedSpanItems().stream()
+                .filter(data -> data.getName().equals(name))
+                .findFirst()
+                .orElseThrow();
     }
 }
