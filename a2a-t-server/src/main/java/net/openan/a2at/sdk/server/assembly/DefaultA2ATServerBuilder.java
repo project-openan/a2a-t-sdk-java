@@ -131,7 +131,7 @@ public final class DefaultA2ATServerBuilder {
                         templateLoader,
                         slotSchemaLoader,
                         new DefaultStructuredPromptSlotValueExtractor(
-                                client, slotSchemaLoader, slotSystemPrompt, slotUserPrompt)),
+                                client, slotSchemaLoader, slotSystemPrompt, slotUserPrompt, templateLoader)),
                 new LlmBackedPromptSemanticValidator(
                         client, slotSchemaLoader, semanticSystemPrompt, semanticUserPrompt),
                 config.inputLimits().maxTextChars(),

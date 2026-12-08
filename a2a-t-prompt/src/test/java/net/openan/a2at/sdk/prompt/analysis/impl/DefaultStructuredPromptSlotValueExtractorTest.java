@@ -244,6 +244,43 @@ class DefaultStructuredPromptSlotValueExtractorTest {
     }
 
     @Test
+    void buildMessagesIncludesTerminologySectionFromTemplate() {
+        RecordingClient llmClient = new RecordingClient(
+                """
+                {
+                  "slots": {
+                    "site": "Site A"
+                  },
+                  "slot_errors": []
+                }
+                """);
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(
+                        scenarioCode,
+                        List.of(new PromptSlotDefinition(
+                                "site", true, "string", null, null, null, null, null, null, null))),
+                "Extract slots from the input.",
+                "Return slots as JSON.",
+                (scenarioCode, language) ->
+                        """
+                        # Task
+                        ## Terminology Explanation
+                        - Site: A physical network location.
+                        ## Parameters
+                        - site: The extracted value.
+                        """);
+
+        extractor.extractSlots("Analyze Site A.", "ran-energy-saving", "en-US");
+
+        String userMessage = llmClient.lastUserContent();
+        assertTrue(userMessage.contains("[terminology]\n## Terminology Explanation"));
+        assertTrue(userMessage.contains("Site: A physical network location."));
+        assertFalse(userMessage.contains("## Parameters"));
+        assertTrue(userMessage.indexOf("[slots]") < userMessage.indexOf("[terminology]"));
+    }
+
+    @Test
     void defaultExtractSlotsWithSchemaDelegatesToThreeArg() {
         RecordingClient llmClient = new RecordingClient(
                 """

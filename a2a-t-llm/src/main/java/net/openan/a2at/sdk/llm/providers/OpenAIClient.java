@@ -1,6 +1,7 @@
 package net.openan.a2at.sdk.llm.providers;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.models.ReasoningEffort;
@@ -10,6 +11,7 @@ import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionMessageParam;
 import com.openai.models.chat.completions.ChatCompletionSystemMessageParam;
 import com.openai.models.chat.completions.ChatCompletionUserMessageParam;
+import java.io.IOException;
 import java.net.Proxy;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -176,22 +178,103 @@ public class OpenAIClient implements LLMClient {
 
     private String extractJsonObjectString(ChatCompletion response) {
         String rawContent = extractMessageText(response);
+        if (rawContent == null || rawContent.isBlank()) {
+            throw new LLMRuntimeError(config.provider()
+                    + " returned empty content (finish_reason=" + extractFinishReason(response)
+                    + "): typically rate limiting, a request timeout, or max_tokens exhausted by reasoning"
+                    + " content - check model quotas and the MAX_TOKENS/TIMEOUT settings");
+        }
+        String candidate = extractJsonObject(rawContent);
+        if (candidate == null) {
+            throw new LLMRuntimeError(config.provider() + " returned invalid json: no JSON object found in response");
+        }
         try {
-            if (rawContent == null || rawContent.isBlank()) {
-                throw new LLMRuntimeError(config.provider()
-                        + " returned empty content (finish_reason=" + extractFinishReason(response)
-                        + "): typically rate limiting, a request timeout, or max_tokens exhausted by reasoning"
-                        + " content - check model quotas and the MAX_TOKENS/TIMEOUT settings");
-            }
-            Object parsed = OBJECT_MAPPER.readValue(rawContent, Object.class);
+            Object parsed = OBJECT_MAPPER
+                    .reader()
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readValue(candidate, Object.class);
             if (!(parsed instanceof Map<?, ?>)) {
                 throw new LLMRuntimeError(config.provider() + " must return a JSON object string");
             }
-            return rawContent;
+            return candidate;
         } catch (LLMRuntimeError error) {
             throw error;
-        } catch (JsonProcessingException error) {
+        } catch (IOException error) {
             throw new LLMRuntimeError(config.provider() + " returned invalid json: " + error.getMessage(), error);
+        }
+    }
+
+    /**
+     * Extracts a JSON object from an OpenAI-compatible response that may contain Markdown fences or surrounding prose.
+     * Braces inside JSON strings do not affect the object depth.
+     */
+    private static String extractJsonObject(String content) {
+        String text = content.strip();
+        if (text.startsWith("```")) {
+            int newline = text.indexOf('\n');
+            if (newline >= 0) {
+                text = text.substring(newline + 1);
+            }
+            if (text.endsWith("```")) {
+                text = text.substring(0, text.length() - 3);
+            }
+            text = text.strip();
+        }
+        if (isValidJson(text)) {
+            return text;
+        }
+
+        int start = text.indexOf('{');
+        while (start >= 0) {
+            int depth = 0;
+            boolean inString = false;
+            boolean escaped = false;
+            int searchFrom = text.length();
+            for (int index = start; index < text.length(); index++) {
+                char current = text.charAt(index);
+                if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (current == '\\') {
+                        escaped = true;
+                    } else if (current == '"') {
+                        inString = false;
+                    }
+                    continue;
+                }
+                if (current == '"') {
+                    inString = true;
+                } else if (current == '{') {
+                    depth++;
+                } else if (current == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        String candidate = text.substring(start, index + 1);
+                        if (isValidJson(candidate)) {
+                            return candidate;
+                        }
+                        searchFrom = index + 1;
+                        break;
+                    }
+                }
+            }
+            start = text.indexOf('{', searchFrom);
+        }
+        return null;
+    }
+
+    private static boolean isValidJson(String text) {
+        if (text.isEmpty()) {
+            return false;
+        }
+        try {
+            OBJECT_MAPPER
+                    .reader()
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readValue(text, Object.class);
+            return true;
+        } catch (IOException error) {
+            return false;
         }
     }
 

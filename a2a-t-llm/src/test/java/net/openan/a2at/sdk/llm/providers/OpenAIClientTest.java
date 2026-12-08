@@ -190,6 +190,48 @@ class OpenAIClientTest {
     }
 
     @Test
+    void extractsJsonObjectFromMarkdownCodeFence() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion("```json\n{\"device_type\":\"router\"}\n```"));
+
+        LLMResponse response = client.structured(
+                List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals("{\"device_type\":\"router\"}", response.content());
+    }
+
+    @Test
+    void extractsJsonObjectFromProseAndTracksNestedStrings() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion(
+                        "Result follows:\n{\"device_type\":\"router\",\"note\":\"use } and \\\"quotes\\\"\","
+                                + "\"nested\":{\"value\":1}}\nDone."));
+
+        LLMResponse response = client.structured(
+                List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals(
+                "{\"device_type\":\"router\",\"note\":\"use } and \\\"quotes\\\"\",\"nested\":{\"value\":1}}",
+                response.content());
+    }
+
+    @Test
+    void rejectsResponseWithoutJsonObject() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion("No structured result is available."));
+
+        LLMRuntimeError error = assertThrows(
+                LLMRuntimeError.class,
+                () -> client.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+
+        assertTrue(error.getMessage().contains("no JSON object found"));
+    }
+
+    @Test
     void concurrentStructuredCallsAllSucceed() throws Exception {
         AtomicInteger invocations = new AtomicInteger();
         AtomicReference<Throwable> firstFailure = new AtomicReference<>();

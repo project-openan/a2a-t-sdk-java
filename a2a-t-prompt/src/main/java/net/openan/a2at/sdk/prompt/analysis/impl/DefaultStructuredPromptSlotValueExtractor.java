@@ -18,6 +18,7 @@ import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.prompt.analysis.model.StructuredSlotExtractionResult;
 import net.openan.a2at.sdk.prompt.analysis.model.StructuredSlotValidationError;
 import net.openan.a2at.sdk.prompt.resources.loader.PromptSlotSchemaLoader;
+import net.openan.a2at.sdk.prompt.resources.loader.PromptTemplateTextLoader;
 import net.openan.a2at.sdk.prompt.resources.model.PromptSlotDefinition;
 import net.openan.a2at.sdk.prompt.resources.model.PromptSlotSchema;
 import org.jspecify.annotations.Nullable;
@@ -49,16 +50,29 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
 
     private final PromptSlotSchemaLoader slotSchemaLoader;
 
+    @Nullable
+    private final PromptTemplateTextLoader templateLoader;
+
     private final String systemPrompt;
 
     private final String userPrompt;
 
     public DefaultStructuredPromptSlotValueExtractor(
             LLMClient llmClient, PromptSlotSchemaLoader slotSchemaLoader, String systemPrompt, String userPrompt) {
+        this(llmClient, slotSchemaLoader, systemPrompt, userPrompt, null);
+    }
+
+    public DefaultStructuredPromptSlotValueExtractor(
+            LLMClient llmClient,
+            PromptSlotSchemaLoader slotSchemaLoader,
+            String systemPrompt,
+            String userPrompt,
+            @Nullable PromptTemplateTextLoader templateLoader) {
         this.llmClient = llmClient;
         this.slotSchemaLoader = slotSchemaLoader;
         this.systemPrompt = systemPrompt;
         this.userPrompt = userPrompt;
+        this.templateLoader = templateLoader;
     }
 
     @Override
@@ -75,9 +89,11 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
     private StructuredSlotExtractionResult doExtractSlots(
             Object userInput, String scenarioCode, String language, Map<String, Object> dataSchema) {
         PromptSlotSchema slotSchema = slotSchemaLoader.loadSlotSchema(scenarioCode, language);
+        String templateText = templateLoader == null ? null : templateLoader.loadTemplate(scenarioCode, language);
         String payload = llmClient
                 .structured(
-                        toStructuredMessages(buildMessages(userInput, scenarioCode, language, slotSchema, dataSchema)),
+                        toStructuredMessages(
+                                buildMessages(userInput, scenarioCode, language, slotSchema, templateText, dataSchema)),
                         buildSchema(slotSchema),
                         null,
                         null)
@@ -90,6 +106,7 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
             String scenarioCode,
             String language,
             PromptSlotSchema slotSchema,
+            @Nullable String templateText,
             Map<String, Object> dataSchema) {
         String slotLines;
         try {
@@ -106,6 +123,10 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
                 + String.valueOf(userInput)
                 + "\n\n[slots]\n"
                 + slotLines;
+        String terminology = extractTerminology(templateText);
+        if (!terminology.isEmpty()) {
+            content += "\n\n[terminology]\n" + terminology;
+        }
         if (dataSchema != null && !dataSchema.isEmpty()) {
             content += "\n\n[data_schema]\n";
             try {
@@ -115,6 +136,20 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
             }
         }
         return List.of(new PromptMessage("system", systemPrompt), new PromptMessage("user", content));
+    }
+
+    private static String extractTerminology(@Nullable String templateText) {
+        if (templateText == null) {
+            return "";
+        }
+        String marker = "## Terminology Explanation";
+        int start = templateText.indexOf(marker);
+        if (start < 0) {
+            return "";
+        }
+        int nextHeader = templateText.indexOf("\n## ", start + marker.length());
+        String section = nextHeader < 0 ? templateText.substring(start) : templateText.substring(start, nextHeader);
+        return section.strip();
     }
 
     private Map<String, Object> buildSchema(PromptSlotSchema slotSchema) {

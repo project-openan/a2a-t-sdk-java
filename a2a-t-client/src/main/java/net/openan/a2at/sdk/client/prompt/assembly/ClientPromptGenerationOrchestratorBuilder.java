@@ -24,8 +24,8 @@ import net.openan.a2at.sdk.client.prompt.orchestration.DefaultClientPromptGenera
 import net.openan.a2at.sdk.core.model.InputLimitConfig;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.prompt.analysis.impl.DefaultStructuredPromptSlotValueExtractor;
-import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.impl.LlmScenarioRecognizer;
+import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.impl.ScenarioRecognizer;
 import net.openan.a2at.sdk.prompt.resources.loader.ClasspathPromptSlotSchemaLoader;
 import net.openan.a2at.sdk.prompt.resources.loader.ClasspathPromptTemplateLoader;
@@ -164,8 +164,7 @@ public final class ClientPromptGenerationOrchestratorBuilder {
      * @param scenarioRecognizer scenario recognizer implementation
      * @return current builder
      */
-    public ClientPromptGenerationOrchestratorBuilder scenarioRecognizer(
-            ScenarioRecognizer scenarioRecognizer) {
+    public ClientPromptGenerationOrchestratorBuilder scenarioRecognizer(ScenarioRecognizer scenarioRecognizer) {
         this.scenarioRecognizer = scenarioRecognizer;
         return this;
     }
@@ -262,7 +261,7 @@ public final class ClientPromptGenerationOrchestratorBuilder {
                 : slotSchemaLoader;
         PromptSlotValueExtractor effectiveSlotValueExtractor = slotValueExtractor == null
                 ? new DefaultStructuredPromptSlotValueExtractor(
-                        llmClient, effectiveSlotSchemaLoader, slotSystemPrompt, slotUserPrompt)
+                        llmClient, effectiveSlotSchemaLoader, slotSystemPrompt, slotUserPrompt, effectiveTemplateLoader)
                 : slotValueExtractor;
         ScenarioRecognizer effectiveScenarioRecognizer =
                 scenarioRecognizer == null ? new LlmScenarioRecognizer(llmClient)::recognize : scenarioRecognizer;
