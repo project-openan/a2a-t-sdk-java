@@ -114,7 +114,7 @@ public final class DefaultA2ATClientBuilder {
         ScenarioRecognizer scenarioRecognizer =
                 new SingleScenarioAwareRecognizer(scenarios, new LlmScenarioRecognizer(client)::recognize);
         PromptSlotValueExtractor slotValueExtractor = new DefaultStructuredPromptSlotValueExtractor(
-                client, slotSchemaLoader, slotSystemPrompt, slotUserPrompt);
+                client, slotSchemaLoader, slotSystemPrompt, slotUserPrompt, templateLoader);
 
         return ClientPromptGenerationOrchestratorBuilder.builder()
                 .llmClient(client)

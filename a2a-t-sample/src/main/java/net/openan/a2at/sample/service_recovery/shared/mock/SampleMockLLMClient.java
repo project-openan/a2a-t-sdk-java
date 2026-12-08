@@ -38,7 +38,8 @@ import net.openan.a2at.sdk.llm.LLMResponse;
  * on the server):
  *
  * <ul>
- *   <li>slot extraction — the JSON schema carries a {@code slotNames} key;
+ *   <li>slot extraction — the JSON schema contains {@code properties.slots} (legacy {@code slotNames} is also
+ *       recognized);
  *   <li>content validation — the schema requires {@code semantic_verdict}.
  * </ul>
  *
@@ -94,7 +95,11 @@ public final class SampleMockLLMClient implements LLMClient {
     }
 
     static String responseResource(Map<String, Object> jsonSchema) {
-        if (jsonSchema != null && jsonSchema.containsKey("slotNames")) {
+        if (jsonSchema != null
+                && (jsonSchema.containsKey("slotNames")
+                        || (jsonSchema.get("properties") instanceof Map<?, ?> properties
+                                && properties.get("slots") instanceof Map<?, ?> slots
+                                && slots.get("properties") instanceof Map<?, ?>))) {
             return "slot_extraction.json";
         }
         Object required = jsonSchema == null ? null : jsonSchema.get("required");

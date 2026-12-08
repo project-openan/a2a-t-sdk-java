@@ -91,6 +91,15 @@ public final class A2ATConfigKeys {
         /** Maximum number of tracked sessions per provider. */
         public static final String SESSION_MAX_PER_PROVIDER = "A2AT_LLM_SESSION_MAX_PER_PROVIDER";
 
+        /** Extra attempts after a transport timeout for one structured LLM call (range 0-5, default 0). */
+        public static final String TIMEOUT_RETRIES = "A2AT_LLM_TIMEOUT_RETRIES";
+
+        /** Provider-specific JSON fields merged into the OpenAI-compatible request body. */
+        public static final String EXTRA_BODY = "A2AT_LLM_EXTRA_BODY";
+
+        /** Structured response format: json_schema (default) or json_object. */
+        public static final String RESPONSE_FORMAT = "A2AT_LLM_RESPONSE_FORMAT";
+
         /** Maximum number of attempts for retryable LLM steps (range 1-10, default 3). */
         public static final String MAX_ATTEMPTS = "A2AT_LLM_MAX_ATTEMPTS";
     }

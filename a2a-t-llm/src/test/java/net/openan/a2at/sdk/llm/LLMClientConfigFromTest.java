@@ -189,6 +189,66 @@ class LLMClientConfigFromTest {
     }
 
     @Test
+    void carriesStructuredRequestOptionsThroughFrom() {
+        LlmConfig llmConfig = new LlmConfig(
+                "openai",
+                "qwen",
+                "sk-test",
+                "https://api.example.test/v1",
+                10,
+                16384,
+                null,
+                30.0d,
+                300,
+                100,
+                false,
+                true,
+                false,
+                null,
+                java.util.Map.of("enable_thinking", false),
+                "JSON_OBJECT",
+                2,
+                3,
+                List.of());
+
+        LLMClientConfig config = LLMClientConfig.from(llmConfig);
+
+        assertEquals(java.util.Map.of("enable_thinking", false), config.extraBody());
+        assertEquals("json_object", config.responseFormat());
+        assertEquals(2, config.timeoutRetries());
+    }
+
+    @Test
+    void rejectsInvalidStructuredRequestOptions() {
+        LlmConfig invalidFormat = new LlmConfig(
+                "openai", "qwen", "sk-test", null, 10, null, null, null, 300, 100, false, true, false, null, null,
+                "text", 0, 3, List.of());
+        LlmConfig invalidRetries = new LlmConfig(
+                "openai",
+                "qwen",
+                "sk-test",
+                null,
+                10,
+                null,
+                null,
+                null,
+                300,
+                100,
+                false,
+                true,
+                false,
+                null,
+                null,
+                "json_schema",
+                6,
+                3,
+                List.of());
+
+        assertThrows(LLMConfigError.class, () -> LLMClientConfig.from(invalidFormat));
+        assertThrows(LLMConfigError.class, () -> LLMClientConfig.from(invalidRetries));
+    }
+
+    @Test
     void derivesUnconfiguredOptionalsAsNull() {
         LlmConfig llmConfig = new LlmConfig(
                 "openai", "gpt-4o", "sk-test", null, 10, null, null, null, 300, 100, false, true, false, null, 3,

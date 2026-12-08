@@ -35,10 +35,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.openan.a2at.sdk.client.model.PromptGenerationResult;
 import net.openan.a2at.sdk.core.exception.A2ATError;
+import net.openan.a2at.sdk.core.exception.ConfigFileNotFoundException;
 import net.openan.a2at.sdk.core.exception.PromptGenerationException;
 import net.openan.a2at.sdk.core.model.ExtensionUriConstants;
 import net.openan.a2at.sdk.core.model.MetadataContent;
 import net.openan.a2at.sdk.core.model.StandardTemplates;
+import net.openan.a2at.sdk.core.telemetry.TelemetryHook;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.llm.LLMClientConfig;
 import net.openan.a2at.sdk.llm.LLMClientFactory;
@@ -65,11 +67,20 @@ class A2ATClientTest {
     }
 
     @Test
-    void onlyExposesPathBasedPublicConstructors() throws NoSuchMethodException {
+    void exposesDefaultAndPathBasedPublicConstructors() throws NoSuchMethodException {
+        assertNotNull(A2ATClient.class.getConstructor());
+        assertNotNull(A2ATClient.class.getConstructor(TelemetryHook.class));
         assertNotNull(A2ATClient.class.getConstructor(Path.class));
-        assertNotNull(A2ATClient.class.getConstructor(Path.class, net.openan.a2at.sdk.core.telemetry.TelemetryHook.class));
-        assertEquals(2, A2ATClient.class.getConstructors().length);
-        assertEquals(2, A2ATClient.class.getDeclaredConstructors().length);
+        assertNotNull(A2ATClient.class.getConstructor(Path.class, TelemetryHook.class));
+        assertEquals(4, A2ATClient.class.getConstructors().length);
+        assertEquals(4, A2ATClient.class.getDeclaredConstructors().length);
+    }
+
+    @Test
+    void explicitMissingConfigFileStillFails() {
+        assertThrows(
+                ConfigFileNotFoundException.class,
+                () -> new A2ATClient(Path.of("build", "missing", "explicit-client.env")));
     }
 
     @Test
@@ -418,12 +429,14 @@ A2AT_LLM_API_KEY=test-key
                     () -> client.generateTaskPromptFromText("Please analyze Site A.", malformed));
             assertTrue(taskEx.getMessage().contains("Unparseable template URI"), "message was: " + taskEx.getMessage());
             IllegalArgumentException authEx = assertThrows(
-                    IllegalArgumentException.class, () -> client.generateAuthPromptFromText("Authorize access.", malformed));
+                    IllegalArgumentException.class,
+                    () -> client.generateAuthPromptFromText("Authorize access.", malformed));
             assertTrue(authEx.getMessage().contains("Unparseable template URI"), "message was: " + authEx.getMessage());
             IllegalArgumentException notifEx = assertThrows(
                     IllegalArgumentException.class,
                     () -> client.generateNotificationPromptFromText("Report finished.", malformed));
-            assertTrue(notifEx.getMessage().contains("Unparseable template URI"), "message was: " + notifEx.getMessage());
+            assertTrue(
+                    notifEx.getMessage().contains("Unparseable template URI"), "message was: " + notifEx.getMessage());
         }
     }
 
@@ -433,7 +446,8 @@ A2AT_LLM_API_KEY=test-key
         A2ATClient client = new A2ATClient(envFile);
 
         IllegalArgumentException taskEx = assertThrows(
-                IllegalArgumentException.class, () -> client.generateTaskPromptFromText("Please analyze Site A.", "  "));
+                IllegalArgumentException.class,
+                () -> client.generateTaskPromptFromText("Please analyze Site A.", "  "));
         assertTrue(taskEx.getMessage().contains("Unparseable template URI"), "message was: " + taskEx.getMessage());
     }
 
@@ -766,8 +780,20 @@ A2AT_LLM_API_KEY=test-key
             return new LLMResponse(buildResponse(jsonSchema), config.model(), Map.of(), Map.of());
         }
 
+        private static Object slotNames(Map<String, Object> jsonSchema) {
+            if (jsonSchema.get("slotNames") instanceof List<?> names) {
+                return names;
+            }
+            if (jsonSchema.get("properties") instanceof Map<?, ?> properties
+                    && properties.get("slots") instanceof Map<?, ?> slots
+                    && slots.get("properties") instanceof Map<?, ?> slotProperties) {
+                return slotProperties.keySet().stream().map(String::valueOf).toList();
+            }
+            return null;
+        }
+
         private static String buildResponse(Map<String, Object> jsonSchema) {
-            Object slotNames = jsonSchema.get("slotNames");
+            Object slotNames = slotNames(jsonSchema);
             if (slotNames instanceof List<?> names) {
                 StringBuilder slots = new StringBuilder("{");
                 for (int i = 0; i < names.size(); i++) {

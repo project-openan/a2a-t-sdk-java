@@ -134,7 +134,7 @@ A2AT_LLM_BASE_URL=<OpenAI 兼容地址>
 A2AT_LLM_API_KEY=<你的 API Key>
 ```
 
-也可复制 env 文件后通过启动参数指定：`java @a2a-t-sample/target/sample.args <MainClass> /path/to/.env`。全部配置项说明见根目录 `env.example`。
+也可复制 env 文件后通过启动参数指定：`java @a2a-t-sample/target/sample.args <MainClass> /path/to/.env`。直接使用 SDK 时，`new A2ATClient()` 与 `new A2ATServer()` 会读取可选的 `./.env` 和 OS 环境变量，优先级为**文件值 > 同名环境变量 > SDK 默认值**；显式 `KEY=` 不回退到环境变量，显式指定的文件缺失仍会报错。全部配置项说明见根目录 `env.example`。
 
 ### 开发与测试
 

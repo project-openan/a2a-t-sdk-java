@@ -366,6 +366,15 @@ A2AT_LLM_BASE_URL=https://api.deepseek.com
 A2AT_INPUT_TEXT_MAX_CHARS=16384
 ```
 
+The SDK also supports file-less configuration through same-named OS environment variables. For example, set `A2AT_LLM_PROVIDER`, `A2AT_LLM_MODEL`, `A2AT_LLM_BASE_URL`, and `A2AT_LLM_API_KEY` in the process environment, then construct `new A2ATClient()` or `new A2ATServer()`. The no-arg constructors attempt to load `./.env` first but allow it to be absent.
+
+Configuration rules:
+
+1. Precedence is **keys defined in the `.env` file > same-named OS environment variables > SDK defaults**.
+2. A file entry such as `KEY=` is an explicit empty value and does not fall back to the environment. Depending on the key, it selects an SDK default or fails required-key validation.
+3. File values support `${VAR}` references to process environment variables or earlier file entries; undefined references expand to an empty value. For example, `A2AT_LLM_API_KEY=${LLM_API_KEY}` avoids storing the key directly in the file.
+4. An explicitly supplied path must exist, while the default `./.env` used by a no-arg constructor may be absent. Configuration is captured at construction; reconstruct the facade after changing environment variables.
+
 > `A2AT_LLM_API_KEY` is the key used to **call the external large model**. Keep it safe.
 >
 > The SDK connects to external large models through OpenAI-compatible interfaces. `A2AT_LLM_PROVIDER` currently supports only `openai`; when connecting to OpenAI-compatible services such as DeepSeek, specify the service address with `A2AT_LLM_BASE_URL` and the model name with `A2AT_LLM_MODEL`.
@@ -681,7 +690,7 @@ import net.openan.a2at.sdk.client.A2ATClient;
 A2ATClient client = new A2ATClient(Path.of("client.env"));
 ```
 
-Both `A2ATClient` and `A2ATServer` take the `.env` file path explicitly at construction (the Java SDK does not auto-discover configuration files); the path is resolved against the process working directory, so an absolute path is recommended.
+Both `A2ATClient` and `A2ATServer` accept an explicit `.env` path as shown above. For environment-only or default-file configuration, use `new A2ATClient()` or `new A2ATServer()`: the SDK attempts to read `./.env`, allows it to be absent, and merges same-named OS environment variables using the precedence described in Step2. Explicit relative paths are resolved against the process working directory, so an absolute path is recommended.
 
 #### Step6 Generate the A2A-T Template Message
 
@@ -1610,7 +1619,7 @@ Notes:
 
 #### Step3 Configure the resource source
 
-Edit `client.env` (`server.env` on the server side) to switch the resource source to local files and specify the root directory:
+Edit `client.env` (`server.env` on the server side), or set the same-named OS environment variables, to switch the resource source to local files and specify the root directory:
 
 ```properties
 A2AT_LANGUAGE=en-US
@@ -1622,7 +1631,7 @@ Notes:
 
 1. `A2AT_PROMPT_SOURCE_TYPE` takes `classpath` (default) or `local_file`; any other value reports `Unsupported prompt source type` at construction time.
 2. In `local_file` mode, `A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR` is required: when unset, an error is reported prompting you to set `A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR`; assembly also fails when the path does not exist or is not a directory.
-3. Relative paths of the local root directory are resolved against the directory of the `.env` file; absolute paths are recommended.
+3. When a `.env` file is loaded, a relative local root is resolved against that file's directory; when no file is loaded, it is resolved against the process working directory. Absolute paths are recommended.
 4. In `classpath` mode, a configured local root directory is ignored: the generation/validation path logs a warning, while the template-query path ignores it silently.
 5. Business content is local-first with built-in fallback: a `template.md`, `slot.json` or `scenarios.json` missing from the local root falls back to the built-in classpath copy (each resource path warns once about the fallback); `scenarios.json` may be omitted entirely.
 
@@ -1987,7 +1996,7 @@ Structured JSON log events (carrying `trace_id` / `span_id` automatically when a
 
 ## 1.8 Configuration Item List
 
-The sample configuration file provided by the SDK is `env.example`. When constructing the A2A-T Client and the A2A-T Server, copy the file to the corresponding `client.env` / `server.env`. The configuration items are described below:
+The sample configuration file provided by the SDK is `env.example`. Copy it to `client.env` / `server.env` and pass an explicit path, copy it to `./.env` for no-arg construction, or omit files and use same-named OS environment variables. File values override environment values, explicit empty file values do not fall back, and only the default file may be absent. The configuration items are described below:
 
 | Configuration Item | Description |
 | --- | --- |
@@ -1999,9 +2008,12 @@ The sample configuration file provided by the SDK is `env.example`. When constru
 | `A2AT_LLM_MODEL` | Model name |
 | `A2AT_LLM_API_KEY` | LLM API key |
 | `A2AT_LLM_BASE_URL` | LLM service address (OpenAI-compatible) |
-| `A2AT_LLM_MAX_TOKENS` | Maximum number of generated tokens for completion calls; sample value `2000`, provider default when left empty |
+| `A2AT_LLM_MAX_TOKENS` | Maximum number of generated tokens for structured completion calls; default `16384` (leaves room for a reasoning model's thinking plus the JSON object); `none`/`null` disables the cap and leaves the provider parameter unset; zero, negative and non-integer values are configuration errors |
 | `A2AT_LLM_TEMPERATURE` | Sampling temperature; sample value `0`, provider default when left empty |
 | `A2AT_LLM_TIMEOUT_SECONDS` | LLM request timeout in seconds; sample value `60`, provider default when left empty |
+| `A2AT_LLM_TIMEOUT_RETRIES` | Extra attempts after a transport timeout; range 0-5, default `0` |
+| `A2AT_LLM_RESPONSE_FORMAT` | Structured response mode; `json_schema` enforces the supplied schema, `json_object` is a portable fallback; default `json_schema` |
+| `A2AT_LLM_EXTRA_BODY` | Optional provider-specific request fields as a JSON object, forwarded verbatim; not set when left empty |
 | `A2AT_LLM_HISTORY_WINDOW` | Number of session history messages to keep, default `10` |
 | `A2AT_LLM_REASONING_EFFORT` | Reasoning effort level; one of `none`/`minimal`/`low`/`medium`/`high`/`xhigh`, not set when left empty |
 | `A2AT_LLM_DISABLE_SYSTEM_PROXY` | Whether to bypass the system HTTP proxy when accessing the LLM, default `false` |

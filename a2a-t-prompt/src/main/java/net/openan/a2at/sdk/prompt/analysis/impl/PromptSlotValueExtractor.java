@@ -30,6 +30,11 @@ import net.openan.a2at.sdk.prompt.analysis.model.StructuredSlotExtractionResult;
 @FunctionalInterface
 public interface PromptSlotValueExtractor {
 
+    /** Provider label used when an LLM invocation fails. Defaults to the implementation class name. */
+    default String provider() {
+        return getClass().getSimpleName();
+    }
+
     /**
      * Extracts structured slot values from one normalized input string.
      *

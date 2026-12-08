@@ -11,6 +11,7 @@ import net.openan.a2at.sdk.core.exception.A2ATError;
 import net.openan.a2at.sdk.core.exception.ResourceNotFoundException;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.llm.LLMResponse;
+import net.openan.a2at.sdk.llm.LLMRuntimeError;
 import net.openan.a2at.sdk.prompt.analysis.impl.LlmScenarioRecognizer;
 import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.model.StructuredSlotExtractionResult;
@@ -265,6 +266,55 @@ class LlmBackedPromptMetadataExtractorTest {
 
         assertEquals("infra.resource_read_failed", error.getCode());
         assertEquals("generation", error.getStage());
+    }
+
+    @Test
+    void extractMapsSlotLlmFailuresToInvocationFailures() {
+        class RaisingSlotExtractor implements PromptSlotValueExtractor {
+            @Override
+            public StructuredSlotExtractionResult extractSlots(Object userInput, String scenarioCode, String language) {
+                throw new LLMRuntimeError(null);
+            }
+        }
+        LlmBackedPromptMetadataExtractor extractor = extractorWithSlotExtractor(new RaisingSlotExtractor());
+
+        PromptComplianceCheckException error =
+                assertThrows(PromptComplianceCheckException.class, () -> extractor.extract("prompt"));
+
+        assertEquals("llm.invocation_failed", error.getCode());
+        assertEquals("slot_extraction", error.getStage());
+        assertEquals(Map.of("provider", "RaisingSlotExtractor", "reason", "null"), error.getFacts());
+        assertTrue(error.getCause() instanceof LLMRuntimeError);
+    }
+
+    @Test
+    void extractMapsSlotResponseContractFailuresToInvalidResponse() {
+        LlmBackedPromptMetadataExtractor extractor = extractorWithSlotExtractor((userInput, scenarioCode, language) -> {
+            throw new LLMRuntimeError("openai returned invalid json: no JSON object found in response");
+        });
+
+        PromptComplianceCheckException error =
+                assertThrows(PromptComplianceCheckException.class, () -> extractor.extract("prompt"));
+
+        assertEquals("llm.response_invalid", error.getCode());
+        assertEquals("slot_extraction", error.getStage());
+        assertEquals(Map.of("step", "slot extraction"), error.getFacts());
+    }
+
+    private static LlmBackedPromptMetadataExtractor extractorWithSlotExtractor(
+            PromptSlotValueExtractor slotValueExtractor) {
+        LLMClient llmClient = new RecordingClient(
+                "{\"matched\":true,\"scenario_code\":\"subscribe-incident\",\"error_message\":null}");
+        return new LlmBackedPromptMetadataExtractor(
+                new LlmScenarioRecognizer(llmClient),
+                List.of(new ScenarioDefinition(
+                        "subscribe-incident", "Incident subscription", "Subscribe incident", "Subscribe Incident")),
+                "en-US",
+                "Identify scenario.",
+                "Choose scenario.",
+                (scenarioCode, language) -> "template",
+                (scenarioCode, language) -> new PromptSlotSchema(scenarioCode, List.of()),
+                slotValueExtractor);
     }
 
     private static final class RecordingClient implements LLMClient {

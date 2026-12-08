@@ -54,8 +54,7 @@ class AuthorizationEntryPointMetadataTest {
     }
 
     @Test
-    void should_generateAuthPromptFromText_ProducesMetadataContentWithAuthorizationExtensionUri()
-            throws IOException {
+    void should_generateAuthPromptFromText_ProducesMetadataContentWithAuthorizationExtensionUri() throws IOException {
         Path envFile = writeMinimalClasspathClientEnv(tempDir, TEST_MOCK_PROVIDER);
         A2ATClient client = new A2ATClient(envFile);
 
@@ -64,9 +63,7 @@ class AuthorizationEntryPointMetadataTest {
                 StandardTemplates.AUTHORIZATION_POLICY_MANAGEMENT_URI);
 
         assertNotNull(result);
-        assertEquals(
-                StandardTemplates.AUTHORIZATION_POLICY_MANAGEMENT.uri(),
-                result.templateUri());
+        assertEquals(StandardTemplates.AUTHORIZATION_POLICY_MANAGEMENT.uri(), result.templateUri());
         assertNotNull(result.promptText());
         assertEquals(ExtensionUriConstants.AUTHORIZATION_T_EXTENSION_URI, result.extensionUri());
     }
@@ -83,9 +80,7 @@ class AuthorizationEntryPointMetadataTest {
                 data, schema, StandardTemplates.AUTHORIZATION_POLICY_MANAGEMENT_URI);
 
         assertNotNull(result);
-        assertEquals(
-                StandardTemplates.AUTHORIZATION_POLICY_MANAGEMENT.uri(),
-                result.templateUri());
+        assertEquals(StandardTemplates.AUTHORIZATION_POLICY_MANAGEMENT.uri(), result.templateUri());
         assertNotNull(result.promptText());
         assertEquals(ExtensionUriConstants.AUTHORIZATION_T_EXTENSION_URI, result.extensionUri());
     }
@@ -124,8 +119,20 @@ class AuthorizationEntryPointMetadataTest {
             return new LLMResponse(buildResponse(jsonSchema), config.model(), Map.of(), Map.of());
         }
 
+        private static Object slotNames(Map<String, Object> jsonSchema) {
+            if (jsonSchema.get("slotNames") instanceof List<?> names) {
+                return names;
+            }
+            if (jsonSchema.get("properties") instanceof Map<?, ?> properties
+                    && properties.get("slots") instanceof Map<?, ?> slots
+                    && slots.get("properties") instanceof Map<?, ?> slotProperties) {
+                return slotProperties.keySet().stream().map(String::valueOf).toList();
+            }
+            return null;
+        }
+
         private static String buildResponse(Map<String, Object> jsonSchema) {
-            Object slotNames = jsonSchema.get("slotNames");
+            Object slotNames = slotNames(jsonSchema);
             StringBuilder slots = new StringBuilder("{");
             if (slotNames instanceof List<?> names) {
                 for (int i = 0; i < names.size(); i++) {

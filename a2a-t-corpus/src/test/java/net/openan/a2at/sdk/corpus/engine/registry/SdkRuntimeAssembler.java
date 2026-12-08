@@ -54,8 +54,7 @@ public final class SdkRuntimeAssembler {
 
     /** Fully assembled Negotiation-T runtime with the single shared recording LLM client. */
     public record NegotiationRuntime(
-            RecordingMeteredLlmClient recorder,
-            NegotiationGenerationOrchestrator orchestrator) {}
+            RecordingMeteredLlmClient recorder, NegotiationGenerationOrchestrator orchestrator) {}
 
     /** Fully assembled Notification-T runtime with the single shared recording LLM client. */
     public record NotificationRuntime(
@@ -79,7 +78,7 @@ public final class SdkRuntimeAssembler {
                 100,
                 false,
                 null);
-        return new RecordingMeteredLlmClient(new OpenAIClient(llmClientConfig), env.model());
+        return new RecordingMeteredLlmClient(new OpenAIClient(llmClientConfig), env.model(), env.temperature());
     }
 
     public static Runtime taskRuntime() {
@@ -186,7 +185,8 @@ public final class SdkRuntimeAssembler {
 
     public static ApiRegistry buildNotificationRegistry(NotificationRuntime runtime) {
         ApiRegistry registry = new ApiRegistry();
-        NotificationApis.registerNotificationApis(registry, runtime.clientGeneration(), runtime.notificationValidator());
+        NotificationApis.registerNotificationApis(
+                registry, runtime.clientGeneration(), runtime.notificationValidator());
         return registry;
     }
 }
