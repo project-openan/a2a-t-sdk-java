@@ -106,6 +106,8 @@ class A2ATPushSenderDecoratorTest {
                 AttributeKey.stringKey(A2AJavaAttributes.OP_CONTEXT_ID)));
         assertEquals("https://callback.example/push", pushSpan.getAttributes().get(
                 AttributeKey.stringKey(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL)));
+        assertEquals("cfg-t-1", pushSpan.getAttributes().get(
+                AttributeKey.stringKey(A2AJavaAttributes.OP_CONFIG_ID)));
         assertEquals(currentTraceId.get(), pushSpan.getSpanContext().getTraceId());
         assertEquals(StatusCode.OK, pushSpan.getStatus().getStatusCode());
     }
@@ -158,6 +160,23 @@ class A2ATPushSenderDecoratorTest {
         assertEquals(StatusCode.OK, pushSpan.getStatus().getStatusCode());
         assertNull(pushSpan.getAttributes().get(
                 AttributeKey.stringKey(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL)));
+        assertNull(pushSpan.getAttributes().get(
+                AttributeKey.stringKey(A2AJavaAttributes.OP_CONFIG_ID)));
+    }
+
+    @Test
+    void sendNotificationExposesTaskIdToPropagatingClientAndClearsAfter() {
+        AtomicReference<String> seenByDelegate = new AtomicReference<>();
+        A2ATPushSenderDecorator decorator = new A2ATPushSenderDecorator((e, t) -> {
+            seenByDelegate.set(A2ATPropagatingHttpClient.TASK_ID_HOLDER.get());
+            return true;
+        }, null, config);
+
+        boolean delivered = decorator.sendNotification(event("t-holder", "c-holder"), task("t-holder", "c-holder"));
+
+        assertTrue(delivered);
+        assertEquals("t-holder", seenByDelegate.get());
+        assertNull(A2ATPropagatingHttpClient.TASK_ID_HOLDER.get());
     }
 
     @Test

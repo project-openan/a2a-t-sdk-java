@@ -29,10 +29,12 @@ import org.slf4j.event.Level;
 /**
  * Server push {@link PushNotificationSender} decorator mirroring a2a-java 1.5.1 extras semantics:
  * CLIENT {@code SendPushNotification} span (event kind, ids from task-or-event, sys-prop-gated
- * response payload) plus the a2at extension URL attribute resolved from
- * {@link PushNotificationConfigStore} (query failure → attribute omitted). Delegate failure
- * (false or throw) → {@code error.type=delivery_failed} + ERROR; boolean passthrough;
- * {@code notification.push} log; all instrumentation guarded with a WARN.
+ * response payload) plus the a2at extension URL and config id attributes resolved from
+ * {@link PushNotificationConfigStore} (query failure → attributes omitted). Around the delegate
+ * send call the task id is exposed to {@link A2ATPropagatingHttpClient#TASK_ID_HOLDER} so a wired
+ * propagating client can inject {@code a2at-task-id}; the holder is always cleared afterwards.
+ * Delegate failure (false or throw) → {@code error.type=delivery_failed} + ERROR; boolean
+ * passthrough; {@code notification.push} log; all instrumentation guarded with a WARN.
  */
 public final class A2ATPushSenderDecorator implements PushNotificationSender {
 
@@ -62,13 +64,22 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
         if (!ObservabilityRuntime.isTraceEnabled() || !config.traceEnabled() || !config.enabled()) {
             return delegate.sendNotification(event, task);
         }
-        Span span = startPushSpan(event, task);
+        EventIds ids = extractIds(event, task);
+        Span span = startPushSpan(event, task, ids);
         if (span == null) {
             return delegate.sendNotification(event, task);
         }
         boolean delivered;
         try (var scope = openScope(span)) {
-            delivered = delegate.sendNotification(event, task);
+            String taskId = ids.taskId();
+            if (taskId != null) {
+                A2ATPropagatingHttpClient.TASK_ID_HOLDER.set(taskId);
+            }
+            try {
+                delivered = delegate.sendNotification(event, task);
+            } finally {
+                A2ATPropagatingHttpClient.TASK_ID_HOLDER.remove();
+            }
             if (delivered) {
                 span.setStatus(StatusCode.OK);
             } else {
@@ -85,13 +96,12 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
         return delivered;
     }
 
-    private @Nullable Span startPushSpan(StreamingEventKind event, @Nullable Task task) {
+    private @Nullable Span startPushSpan(StreamingEventKind event, @Nullable Task task, EventIds ids) {
         try {
             SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(SPAN_SEND_PUSH_NOTIFICATION)
                     .setSpanKind(SpanKind.CLIENT)
                     .setAttribute(A2AJavaAttributes.OP_OPERATION_NAME, SPAN_SEND_PUSH_NOTIFICATION)
                     .setAttribute(ATTR_PUSH_EVENT_KIND, event.getClass().getSimpleName());
-            EventIds ids = extractIds(event, task);
             if (ids.taskId() != null) {
                 builder.setAttribute(A2AJavaAttributes.OP_TASK_ID, ids.taskId());
             }
@@ -101,9 +111,14 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
             if (Boolean.getBoolean(PROP_EXTRACT_RESPONSE) || config.payloadLogEnabled()) {
                 builder.setAttribute(A2AJavaAttributes.OP_RESPONSE, String.valueOf(event));
             }
-            String url = pushUrl(ids.taskId());
-            if (url != null) {
-                builder.setAttribute(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL, url);
+            PushInfo info = pushInfo(ids.taskId());
+            if (info != null) {
+                if (info.url() != null) {
+                    builder.setAttribute(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL, info.url());
+                }
+                if (info.configId() != null) {
+                    builder.setAttribute(A2AJavaAttributes.OP_CONFIG_ID, info.configId());
+                }
             }
             return builder.startSpan();
         } catch (RuntimeException e) {
@@ -131,7 +146,7 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
         return new EventIds(null, null);
     }
 
-    private @Nullable String pushUrl(@Nullable String taskId) {
+    private @Nullable PushInfo pushInfo(@Nullable String taskId) {
         if (store == null || taskId == null || taskId.isEmpty()) {
             return null;
         }
@@ -141,16 +156,27 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
             if (result == null || result.configs() == null) {
                 return null;
             }
+            String url = null;
+            String configId = null;
             for (TaskPushNotificationConfig config : result.configs()) {
-                if (config != null && config.url() != null && !config.url().isEmpty()) {
-                    return config.url();
+                if (config == null) {
+                    continue;
+                }
+                if (url == null && config.url() != null && !config.url().isEmpty()) {
+                    url = config.url();
+                }
+                if (configId == null && config.id() != null && !config.id().isEmpty()) {
+                    configId = config.id();
                 }
             }
-            return null;
+            return url == null && configId == null ? null : new PushInfo(url, configId);
         } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to resolve push notification url for task {}", taskId, e);
+            LOG.warn("a2at: failed to resolve push notification config for task {}", taskId, e);
             return null;
         }
+    }
+
+    record PushInfo(@Nullable String url, @Nullable String configId) {
     }
 
     private static void markDeliveryFailed(Span span) {
