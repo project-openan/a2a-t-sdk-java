@@ -134,8 +134,8 @@ public final class A2AJavaAttributeExtractors {
 
     /**
      * Applies message attributes: context_id/task_id/extensions/parts.number on both sides;
-     * message_id/role only client-side; the {@code gen_ai.agent.a2at.task.id} key is written
-     * server-side only — on the client it is owned by the business-enhancement channel.
+     * message_id/role only client-side. The {@code gen_ai.agent.a2at.task.id} key is never
+     * written here — it is owned by the business-enhancement channel.
      */
     public static void applyMessageAttributes(SpanBuilder span, @Nullable Message message, boolean clientSide) {
         if (span == null || message == null) {
@@ -157,8 +157,6 @@ public final class A2AJavaAttributeExtractors {
                 if (message.role() != null) {
                     span.setAttribute(A2AJavaAttributes.OP_ROLE, message.role().name());
                 }
-            } else {
-                setIfNotNull(span, A2ATAttributes.ATTR_TASK_ID, message.taskId());
             }
         } catch (RuntimeException e) {
             LOG.warn("a2at: failed to apply a2a message attributes", e);

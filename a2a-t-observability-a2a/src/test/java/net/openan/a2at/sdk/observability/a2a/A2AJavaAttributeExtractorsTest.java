@@ -72,6 +72,21 @@ class A2AJavaAttributeExtractorsTest {
     }
 
     @Test
+    void applyMessageAttributesServerSideKeepsA2AKeysOnly() {
+        var span = OTEL.getOpenTelemetry().getTracer("t").spanBuilder("y");
+        A2AJavaAttributeExtractors.applyMessageAttributes(span, message(Map.of()), false);
+        span.startSpan().end();
+        var data = OTEL.getSpans().get(0);
+        assertEquals("c-1", data.getAttributes().get(AttributeKey.stringKey(A2AJavaAttributes.OP_CONTEXT_ID)));
+        assertEquals("t-1", data.getAttributes().get(AttributeKey.stringKey(A2AJavaAttributes.OP_TASK_ID)));
+        assertEquals(1L, data.getAttributes().get(AttributeKey.longKey(A2AJavaAttributes.OP_PARTS_NUMBER)));
+        assertNull(data.getAttributes().get(AttributeKey.stringKey(A2AJavaAttributes.OP_MESSAGE_ID)));
+        assertNull(data.getAttributes().get(AttributeKey.stringKey(A2AJavaAttributes.OP_ROLE)));
+        assertNull(data.getAttributes().get(AttributeKey.stringKey(
+                "gen_ai.agent.a2at.task.id"))); // serverSide 同样不发 a2at.task.id（该键由业务增强通道写入）
+    }
+
+    @Test
     void transportOfDelegates() {
         assertNull(A2AJavaAttributeExtractors.transportOf(new Object()));
         assertEquals("http_json", A2AJavaAttributeExtractors.transportOf(
