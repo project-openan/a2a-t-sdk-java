@@ -89,7 +89,7 @@ flowchart TD
 1. JDK 17+ is required, and the build tool must be Maven 3.8+.
 2. Full multi-agent protocol interaction development requires the A2A official Java SDK (a2a-java, `org.a2aproject.sdk`) as well, with a version no lower than `1.0.0.Beta1`.
 3. Prompt resources support two sources: `classpath` (default; loads the resources bundled in the `a2a-t-resources` jar) and `local_file` (local file resources); in `local_file` mode business content is local-first and falls back to the built-in copy when missing (overlay).
-4. The SDK is stateless: negotiation session state travels with the A2A-T metadata (`negotiationContext`) of each message and is not stored inside the SDK; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation` and the `negotiation/{handler,runtime,store,types}` packages) were deprecated since v1.1.0 and removed in v1.2.0.
+4. The SDK is stateless: negotiation session state travels with the A2A-T metadata (`negotiationContext`) of each message and is not stored inside the SDK; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation` and the `negotiation/{handler,runtime,store,types}` packages) were deprecated since v1.1.0 and removed in v1.2.2.
 5. The A2A-T SDK does not provide an agent HTTP service framework, a registry center client, authentication, or key management capabilities; these must be integrated by the business system.
 
 ## 1.3 Environment Preparation

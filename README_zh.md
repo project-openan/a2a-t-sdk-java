@@ -84,7 +84,7 @@ flowchart LR
 | `a2a-t-client` | 客户端封装，提供任务提示词生成与协商入口（`A2ATClient`） |
 | `a2a-t-server` | 服务端封装，提供 A2A-T 协议报文的校验与协商入口（`A2ATServer`） |
 | `a2a-t-observability` | 可观测性模块：OpenTelemetry 初始化、SDK 调用记录、LLM token 与协商轮数指标、手动 span API 与结构化日志 |
-| `a2a-t-observability-a2a` | A2A 传输层的协议级可观测装饰器（预留模块，实现随后续版本落地） |
+| `a2a-t-observability-a2a` | 面向 a2a-java 的协议级可观测装饰器：传输层、请求处理、Agent 执行器与推送发送器包装，以及 W3C traceparent 传播 |
 | `a2a-t-corpus` | 准确性验证语料（纯测试模块）：数据驱动工作流用例，需配置真实 LLM 执行；不参与打包与 CI |
 | `a2a-t-sample` | 可运行的客户端/服务端示例 |
 
@@ -158,7 +158,7 @@ mvn test
 
 - 内置 LLM 调用链对外统一为 OpenAI 适配层。
 - 大模型提示词资源已内置，不支持自定义扩展。
-- 协商会话状态随消息 metadata 往返（SDK 无状态），不提供协商状态存储；旧的状态机协商 API（`startNegotiation` / `receiveNegotiation` / `continueNegotiation`）自 v1.1.0 起废弃，已在 v1.2.0 版本删除。
+- 协商会话状态随消息 metadata 往返（SDK 无状态），不提供协商状态存储；旧的状态机协商 API（`startNegotiation` / `receiveNegotiation` / `continueNegotiation`）自 v1.1.0 起废弃，已在 v1.2.2 版本删除。
 - 随包资源与语言覆盖有限，不包含 `registry-center`（注册中心）等远程资源加载能力。
 - 本文档主要介绍 SDK 本身，不涉及 CLI、托管服务、部署流程或可直接使用的应用方案。
 

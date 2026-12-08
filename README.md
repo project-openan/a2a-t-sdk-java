@@ -84,7 +84,7 @@ The repository is organized as Maven multi-modules, with core code under each mo
 | `a2a-t-client` | Client facade providing task prompt generation and negotiation entry points (`A2ATClient`) |
 | `a2a-t-server` | Server facade providing A2A-T protocol message validation and negotiation entry points (`A2ATServer`) |
 | `a2a-t-observability` | The observability module: OpenTelemetry setup, SDK call records, LLM token and negotiation round metrics, the manual span API, and structured logs |
-| `a2a-t-observability-a2a` | Protocol-layer observability decorators for the A2A transport (reserved module; implementation ships as a follow-up) |
+| `a2a-t-observability-a2a` | Protocol-level observability decorators for a2a-java: transport, request handler, agent executor, and push sender wrappers, plus W3C traceparent propagation |
 | `a2a-t-corpus` | Accuracy verification corpus (pure test module): data-driven workflow cases executed against a real LLM; excluded from packaging and CI |
 | `a2a-t-sample` | Runnable client/server samples |
 
@@ -158,7 +158,7 @@ Before use, it is recommended to confirm the following limitations:
 
 - The built-in LLM invocation chain is unified externally as an OpenAI adaptation layer.
 - LLM prompt resources are built in and do not support customization or extension.
-- Negotiation session state travels in the message metadata (the SDK is stateless) and no negotiation state store is provided; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation`) were deprecated since v1.1.0 and removed in v1.2.0.
+- Negotiation session state travels in the message metadata (the SDK is stateless) and no negotiation state store is provided; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation`) were deprecated since v1.1.0 and removed in v1.2.2.
 - The bundled resources and language coverage are limited, and do not include remote resource loading capabilities such as `registry-center`.
 - This document primarily introduces the SDK itself, and does not cover the CLI, hosted services, deployment processes, or ready-to-use application solutions.
 
