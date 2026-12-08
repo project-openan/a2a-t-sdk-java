@@ -30,6 +30,9 @@ import org.a2aproject.sdk.spec.Message;
 import org.a2aproject.sdk.spec.MessageSendParams;
 import org.a2aproject.sdk.spec.StreamingEventKind;
 import org.a2aproject.sdk.spec.TaskIdParams;
+import org.a2aproject.sdk.spec.TaskState;
+import org.a2aproject.sdk.spec.TaskStatus;
+import org.a2aproject.sdk.spec.TaskStatusUpdateEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -190,5 +193,44 @@ class A2ATRequestHandlerDecoratorTest {
         assertEquals("c-9", record.conversationId());
         assertTrue(record.spanContext().isValid());
         assertNull(A2ATRequestHandlerDecorator.findRecord("missing", "c-9"));
+    }
+
+    @Test
+    void messageEventEnrichmentCarriesExtensionNameOnEventSpan() {
+        Message negotiationMessage = Message.builder()
+                .parts(java.util.List.of(new org.a2aproject.sdk.spec.TextPart("negotiate")))
+                .messageId("m-2").taskId("t-1").contextId("c-1")
+                .role(Message.Role.ROLE_AGENT)
+                .metadata(Map.of(
+                        "https://projects.tmforum.org/a2aproject/telecommunication/extensions/Negotiation-T",
+                        Map.of()))
+                .build();
+        RequestHandler delegate = new ScriptedHandler() {
+            @Override
+            public Flow.Publisher<StreamingEventKind> onMessageSendStream(MessageSendParams params,
+                    ServerCallContext context) {
+                return subscriber -> subscriber.onSubscribe(new Flow.Subscription() {
+                    @Override public void request(long n) {
+                        subscriber.onNext(negotiationMessage);
+                        subscriber.onNext(TaskStatusUpdateEvent.builder()
+                                .taskId("t-1").contextId("c-1")
+                                .status(new TaskStatus(TaskState.TASK_STATE_COMPLETED)).build());
+                        subscriber.onComplete();
+                    }
+                    @Override public void cancel() { }
+                });
+            }
+        };
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                delegate, A2ATObservabilityConfig.fromEnv());
+        decorator.onMessageSendStream(params(), contextWithHeaders(Map.of())).subscribe(drainingSubscriber());
+
+        var eventSpan = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendStreamingMessage-event")
+                        && "message".equals(d.getAttributes().get(AttributeKey.stringKey(
+                                A2AJavaAttributes.OP_STREAMING_EVENT))))
+                .findFirst().orElseThrow();
+        assertEquals("Negotiation-T", eventSpan.getAttributes().get(AttributeKey.stringKey(
+                A2ATAttributes.ATTR_EXTENSION_NAME)));
     }
 }

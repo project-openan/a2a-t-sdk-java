@@ -271,7 +271,8 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
             AtomicReference<StreamingEventKind> currentEvent = new AtomicReference<>();
             A2ATStreamObserver observer = new A2ATStreamObserver(ObservabilityRuntime.tracer(),
                     spanName, SpanKind.SERVER, entryContext, eventEnricher(conversationId, currentEvent));
-            publisher.subscribe(new ObservedSubscriber(downstream, observer, spanName, started, entryContext));
+            publisher.subscribe(new ObservedSubscriber(downstream, observer, spanName, started, entryContext,
+                    currentEvent));
         };
     }
 
@@ -282,15 +283,18 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
         private final String spanName;
         private final long startedNanos;
         private final SpanContext entryContext;
+        private final AtomicReference<StreamingEventKind> currentEvent;
         private final AtomicBoolean terminated = new AtomicBoolean(false);
 
         ObservedSubscriber(Flow.Subscriber<? super StreamingEventKind> delegate, A2ATStreamObserver observer,
-                String spanName, long startedNanos, SpanContext entryContext) {
+                String spanName, long startedNanos, SpanContext entryContext,
+                AtomicReference<StreamingEventKind> currentEvent) {
             this.delegate = delegate;
             this.observer = observer;
             this.spanName = spanName;
             this.startedNanos = startedNanos;
             this.entryContext = entryContext;
+            this.currentEvent = currentEvent;
         }
 
         @Override
@@ -303,6 +307,7 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
             Span eventSpan = null;
             try {
                 if (ObservabilityRuntime.isTraceEnabled() && config.traceEnabled()) {
+                    currentEvent.set(event);
                     eventSpan = observer.eventSpanBuilder(event).startSpan();
                 }
                 try (var scope = eventSpan == null ? null : eventSpan.makeCurrent()) {
