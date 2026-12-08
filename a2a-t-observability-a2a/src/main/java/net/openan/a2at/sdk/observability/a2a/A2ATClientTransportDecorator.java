@@ -330,10 +330,11 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
                         currentEvent.set(event);
                         eventSpan = observer.eventSpanBuilder(event).startSpan();
                     }
-                    try (var scope = eventSpan == null ? null : eventSpan.makeCurrent()) {
-                        onEvent.accept(event);
-                    }
-                    logStreamEvent(A2AJavaAttributeExtractors.classifyEvent(event));
+                } catch (RuntimeException e) {
+                    LOG.warn("a2at: stream event observation failed", e);
+                }
+                try (var scope = eventSpan == null ? null : eventSpan.makeCurrent()) {
+                    onEvent.accept(event);
                     if (eventSpan != null) {
                         eventSpan.setStatus(StatusCode.OK);
                     }
@@ -342,15 +343,19 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
                         eventSpan.recordException(e);
                         eventSpan.setStatus(StatusCode.ERROR, String.valueOf(e.getMessage()));
                     }
-                    LOG.warn("a2at: stream event observation failed", e);
+                    throw e;
                 } finally {
                     if (eventSpan != null) {
                         eventSpan.end();
                     }
                 }
+                logStreamEvent(A2AJavaAttributeExtractors.classifyEvent(event));
                 if (A2AJavaAttributeExtractors.classifyEvent(event).terminal()) {
                     logTaskResponse(event);
                     observer.endStream(null);
+                }
+                if (event instanceof Message message && A2AJavaAttributeExtractors.isNegotiationMessage(message)) {
+                    startNegotiationSpan(spanName, message, entryContext);
                 }
             };
             Consumer<Throwable> observedError = error -> {

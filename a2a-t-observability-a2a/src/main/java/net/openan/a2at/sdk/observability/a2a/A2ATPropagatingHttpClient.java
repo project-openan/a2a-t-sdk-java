@@ -17,6 +17,8 @@ import org.a2aproject.sdk.client.http.A2AHttpClient;
 import org.a2aproject.sdk.client.http.A2AHttpResponse;
 import org.a2aproject.sdk.client.http.ServerSentEvent;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * {@link A2AHttpClient} decorator injecting W3C {@code traceparent} and {@code a2at-task-id} headers
@@ -44,6 +46,8 @@ import org.jspecify.annotations.Nullable;
  * injection around each send.
  */
 public final class A2ATPropagatingHttpClient implements A2AHttpClient {
+
+    private static final Logger LOG = LoggerFactory.getLogger("net.openan.a2at.sdk.observability.a2a");
 
     /** Header carrying the a2at task id on outgoing push notification requests. */
     public static final String TASK_ID_HEADER = "a2at-task-id";
@@ -100,7 +104,15 @@ public final class A2ATPropagatingHttpClient implements A2AHttpClient {
     }
 
     private @Nullable String effectiveTaskId() {
-        String supplied = taskIdSupplier == null ? null : taskIdSupplier.get();
+        String supplied = null;
+        if (taskIdSupplier != null) {
+            try {
+                supplied = taskIdSupplier.get();
+            } catch (RuntimeException e) {
+                LOG.warn("a2at: taskIdSupplier failed; ignoring supplied task id", e);
+                supplied = null;
+            }
+        }
         if (supplied != null && !supplied.isBlank()) {
             return supplied.trim();
         }

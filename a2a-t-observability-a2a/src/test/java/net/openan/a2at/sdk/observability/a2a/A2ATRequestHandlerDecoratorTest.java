@@ -1,6 +1,7 @@
 package net.openan.a2at.sdk.observability.a2a;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,6 +11,9 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
@@ -85,6 +89,10 @@ class A2ATRequestHandlerDecoratorTest {
         return new ServerCallContext(user(), state, java.util.Set.of());
     }
 
+    private ServerCallContext contextWithState(Map<String, Object> state) {
+        return new ServerCallContext(user(), state, java.util.Set.of());
+    }
+
     private User user() {
         return new User() {
             @Override public boolean isAuthenticated() { return false; }
@@ -130,6 +138,109 @@ class A2ATRequestHandlerDecoratorTest {
         assertEquals(io.opentelemetry.api.trace.SpanKind.SERVER, span.getKind());
         assertEquals("33333333333333333333333333333333", span.getParentSpanContext().getTraceId());
         assertEquals("server", span.getAttributes().get(AttributeKey.stringKey(A2ATAttributes.ATTR_SPAN_SIDE)));
+    }
+
+    @Test
+    void stateCarrierTraceparentBecomesEntrySpanParent() {
+        Map<String, Object> state = new HashMap<>();
+        state.put(A2ATRequestHandlerDecorator.PARENT_TRACEPARENT_STATE_KEY,
+                "00-55555555555555555555555555555555-6666666666666666-01");
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), A2ATObservabilityConfig.fromEnv());
+        decorator.onMessageSend(params(), contextWithState(state));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals("55555555555555555555555555555555", span.getParentSpanContext().getTraceId());
+        assertEquals("6666666666666666", span.getParentSpanContext().getSpanId());
+    }
+
+    @Test
+    void nestedCallContextStateCarrierBecomesEntrySpanParent() {
+        Map<String, Object> state = new HashMap<>();
+        state.put("call_context", Map.of(A2ATRequestHandlerDecorator.PARENT_TRACEPARENT_STATE_KEY,
+                "00-77777777777777777777777777777777-8888888888888888-01"));
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), A2ATObservabilityConfig.fromEnv());
+        decorator.onMessageSend(params(), contextWithState(state));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals("77777777777777777777777777777777", span.getParentSpanContext().getTraceId());
+    }
+
+    @Test
+    void invalidStateCarrierFallsBackToAmbientParent() {
+        Map<String, Object> state = new HashMap<>();
+        state.put(A2ATRequestHandlerDecorator.PARENT_TRACEPARENT_STATE_KEY, "not-a-traceparent");
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), A2ATObservabilityConfig.fromEnv());
+        decorator.onMessageSend(params(), contextWithState(state));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertFalse(span.getParentSpanContext().isValid());
+    }
+
+    @Test
+    void providerReturningSpanContextBecomesEntrySpanParent() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .parentContextProvider(ctx -> SpanContext.create(
+                        "99999999999999999999999999999999", "aaaaaaaaaaaaaaaa",
+                        TraceFlags.getSampled(), TraceState.getDefault()))
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), config);
+        decorator.onMessageSend(params(), contextWithHeaders(Map.of()));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals("99999999999999999999999999999999", span.getParentSpanContext().getTraceId());
+        assertEquals("aaaaaaaaaaaaaaaa", span.getParentSpanContext().getSpanId());
+    }
+
+    @Test
+    void providerReturningTraceparentStringBecomesEntrySpanParent() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .parentContextProvider(ctx -> "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-cccccccccccccccc-01")
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), config);
+        decorator.onMessageSend(params(), contextWithHeaders(Map.of()));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", span.getParentSpanContext().getTraceId());
+    }
+
+    @Test
+    void throwingProviderFallsBackToAmbientParent() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .parentContextProvider(ctx -> {
+                    throw new IllegalStateException("provider boom");
+                })
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), config);
+        decorator.onMessageSend(params(), contextWithHeaders(Map.of()));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertFalse(span.getParentSpanContext().isValid());
+    }
+
+    @Test
+    void noProviderNoCarrierKeepsHeadersParentResolution() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("traceparent", "00-dddddddddddddddddddddddddddddddd-eeeeeeeeeeeeeeee-01");
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), config);
+        decorator.onMessageSend(params(), contextWithHeaders(headers));
+
+        var span = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElseThrow();
+        assertEquals("dddddddddddddddddddddddddddddddd", span.getParentSpanContext().getTraceId());
     }
 
     @Test

@@ -103,18 +103,26 @@ public final class ObservabilitySetup {
     }
 
     public static void ensureConfigured(A2ATObservabilityConfig config) {
-        if (CONFIGURED.get() || !ObservabilityRuntime.isEnabled() || !config.enabled()) {
+        if (!ObservabilityRuntime.isEnabled() || !config.enabled()) {
             return;
         }
         if (!sdkAvailable()) {
             return;
         }
+        if (GlobalOpenTelemetry.isSet()) {
+            LOG.debug("a2at: global OTel already registered; skipping auto-config");
+            return;
+        }
+        if (!CONFIGURED.compareAndSet(false, true)) {
+            return;
+        }
         try {
             configure(config);
-            CONFIGURED.set(true);
         } catch (IllegalStateException alreadySet) {
+            CONFIGURED.set(false);
             LOG.debug("a2at: global OTel already registered; skipping auto-config");
         } catch (RuntimeException e) {
+            CONFIGURED.set(false);
             LOG.warn("a2at: otel auto-config failed", e);
         }
     }
@@ -345,10 +353,34 @@ public final class ObservabilitySetup {
         if (loggerProvider != null) {
             builder.setLoggerProvider(loggerProvider);
         }
-        GlobalOpenTelemetry.set(builder.build());
+        try {
+            GlobalOpenTelemetry.set(builder.build());
+        } catch (RuntimeException e) {
+            shutdownQuietly(tracerProvider);
+            shutdownQuietly(meterProvider);
+            shutdownQuietly(loggerProvider);
+            throw e;
+        }
         register(registeredTracerProvider);
         register(meterProvider);
         register(loggerProvider);
+    }
+
+    private static void shutdownQuietly(@Nullable Object provider) {
+        if (provider == null) {
+            return;
+        }
+        try {
+            if (provider instanceof SdkTracerProvider sdk) {
+                sdk.shutdown().join(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } else if (provider instanceof SdkMeterProvider sdk) {
+                sdk.shutdown().join(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } else if (provider instanceof SdkLoggerProvider sdk) {
+                sdk.shutdown().join(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            }
+        } catch (RuntimeException | Error e) {
+            LOG.warn("a2at: otel provider shutdown after failed registration failed", e);
+        }
     }
 
     /**

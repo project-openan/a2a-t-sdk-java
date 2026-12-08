@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import net.openan.a2at.sdk.observability.A2ATAttributes;
 import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
@@ -77,6 +78,9 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
     private static final String LOG_NEGOTIATION_MESSAGE = "negotiation.message";
     private static final String SPAN_SIDE_SERVER = "server";
     private static final String HEADER_STATE_KEY = "headers";
+
+    /** State carrier key holding a W3C traceparent for server entry-span parent continuation. */
+    public static final String PARENT_TRACEPARENT_STATE_KEY = "a2at.parent_traceparent";
 
     private static final String SPAN_SEND_MESSAGE = "SendMessage";
     private static final String SPAN_SEND_STREAMING_MESSAGE = "SendStreamingMessage";
@@ -197,7 +201,7 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
             }
             SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(name)
                     .setSpanKind(SpanKind.SERVER);
-            Context caller = TracePropagation.extract(headersFromState(context));
+            Context caller = resolveParentContext(context);
             if (caller != null) {
                 builder.setParent(caller);
             }
@@ -319,26 +323,28 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
                     currentEvent.set(event);
                     eventSpan = observer.eventSpanBuilder(event).startSpan();
                 }
-                try (var scope = eventSpan == null ? null : eventSpan.makeCurrent()) {
-                    delegate.onNext(event);
-                }
+            } catch (RuntimeException e) {
+                LOG.warn("a2at: stream event observation failed", e);
+            }
+            try (var scope = eventSpan == null ? null : eventSpan.makeCurrent()) {
+                delegate.onNext(event);
                 if (eventSpan != null) {
                     eventSpan.setStatus(StatusCode.OK);
-                }
-                logStreamEvent(A2AJavaAttributeExtractors.classifyEvent(event));
-                if (event instanceof Message message && A2AJavaAttributeExtractors.isNegotiationMessage(message)) {
-                    startNegotiationSpan(spanName, message, entryContext);
                 }
             } catch (RuntimeException e) {
                 if (eventSpan != null) {
                     eventSpan.recordException(e);
                     eventSpan.setStatus(StatusCode.ERROR, String.valueOf(e.getMessage()));
                 }
-                LOG.warn("a2at: stream event observation failed", e);
+                throw e;
             } finally {
                 if (eventSpan != null) {
                     eventSpan.end();
                 }
+            }
+            logStreamEvent(A2AJavaAttributeExtractors.classifyEvent(event));
+            if (event instanceof Message message && A2AJavaAttributeExtractors.isNegotiationMessage(message)) {
+                startNegotiationSpan(spanName, message, entryContext);
             }
         }
 
@@ -714,6 +720,69 @@ public final class A2ATRequestHandlerDecorator implements RequestHandler {
         } catch (RuntimeException e) {
             LOG.warn("a2at: failed to extract headers from server call context", e);
             return Map.of();
+        }
+    }
+
+    /**
+     * Four-tier server entry-span parent resolution (spec §12.2): ① state headers → ② state
+     * carrier {@code a2at.parent_traceparent} (direct state hit, then nested call-context state
+     * maps) → ③ {@code config.parentContextProvider} → ④ ambient (null). Each tier falls through
+     * on miss/invalid/exception.
+     */
+    private @Nullable Context resolveParentContext(@Nullable ServerCallContext context) {
+        Context caller = TracePropagation.extract(headersFromState(context));
+        if (caller != null) {
+            return caller;
+        }
+        String carrier = parentTraceparentFromState(context);
+        if (carrier != null) {
+            Context fromCarrier = TracePropagation.contextFromTraceparent(carrier);
+            if (fromCarrier != null) {
+                return fromCarrier;
+            }
+        }
+        return parentFromProvider(context);
+    }
+
+    private static @Nullable String parentTraceparentFromState(@Nullable ServerCallContext context) {
+        if (context == null || context.getState() == null) {
+            return null;
+        }
+        try {
+            Map<String, Object> state = context.getState();
+            String direct = carrierValue(state.get(PARENT_TRACEPARENT_STATE_KEY));
+            if (direct != null) {
+                return direct;
+            }
+            for (Map.Entry<String, Object> entry : state.entrySet()) {
+                if (entry.getValue() instanceof Map<?, ?> nested) {
+                    String found = carrierValue(nested.get(PARENT_TRACEPARENT_STATE_KEY));
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+            return null;
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to probe parent traceparent from server call context state", e);
+            return null;
+        }
+    }
+
+    private static @Nullable String carrierValue(@Nullable Object raw) {
+        return raw instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    private @Nullable Context parentFromProvider(@Nullable ServerCallContext context) {
+        Function<Object, Object> provider = config.parentContextProvider();
+        if (provider == null || context == null) {
+            return null;
+        }
+        try {
+            return TracePropagation.coerceParentContext(provider.apply(context));
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: parentContextProvider failed; falling back to ambient parent", e);
+            return null;
         }
     }
 

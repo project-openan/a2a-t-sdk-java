@@ -173,6 +173,12 @@ public final class A2ATClientCalls {
                     }
                 } catch (RuntimeException e) {
                     LOG.warn("a2at: failed to start client call span {}", operation, e);
+                    if (scope != null) {
+                        scope.close();
+                    }
+                    if (span != null) {
+                        span.end();
+                    }
                     span = null;
                     scope = null;
                 }
