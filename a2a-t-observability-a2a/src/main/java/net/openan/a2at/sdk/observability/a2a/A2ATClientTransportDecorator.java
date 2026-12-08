@@ -1,6 +1,5 @@
 package net.openan.a2at.sdk.observability.a2a;
 
-import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
 import io.opentelemetry.api.trace.SpanContext;
@@ -9,6 +8,7 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,6 +24,7 @@ import net.openan.a2at.sdk.observability.ObservabilityLogs;
 import net.openan.a2at.sdk.observability.ObservabilityRuntime;
 import net.openan.a2at.sdk.observability.PayloadExtractor;
 import net.openan.a2at.sdk.observability.TracePropagation;
+import net.openan.a2at.sdk.observability.a2a.CallCore.ClientCallFields;
 import org.a2aproject.sdk.client.transport.spi.ClientTransport;
 import org.a2aproject.sdk.client.transport.spi.interceptors.ClientCallContext;
 import org.a2aproject.sdk.jsonrpc.common.wrappers.ListTasksResult;
@@ -57,12 +58,9 @@ import org.slf4j.event.Level;
 public final class A2ATClientTransportDecorator implements ClientTransport {
 
     private static final Logger LOG = LoggerFactory.getLogger("net.openan.a2at.sdk.observability.a2a");
-    public static final String METRIC_GEN_AI_DURATION = "gen_ai.client.operation.duration";
-    public static final String METRIC_TASK_DURATION = "a2at.task.request.duration";
+    public static final String METRIC_GEN_AI_DURATION = CallCore.METRIC_GEN_AI_DURATION;
+    public static final String METRIC_TASK_DURATION = CallCore.METRIC_TASK_DURATION;
 
-    private static final String METRIC_UNIT = "s";
-    private static final String METRIC_GEN_AI_DESCRIPTION = "Duration of A2A client operations";
-    private static final String METRIC_TASK_DESCRIPTION = "Duration of a2a-t client task operations";
     private static final String PROP_EXTRACT_REQUEST = "org.a2aproject.sdk.server.extract.request";
     private static final String PROP_EXTRACT_RESPONSE = "org.a2aproject.sdk.server.extract.response";
     private static final String LOG_TASK_REQUEST = "task.request";
@@ -70,7 +68,6 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
     private static final String LOG_TASK_STATUS_CHANGED = "task.status_changed";
     private static final String LOG_TASK_ARTIFACT = "task.artifact";
     private static final String LOG_NEGOTIATION_MESSAGE = "negotiation.message";
-    private static final String SPAN_SIDE_CLIENT = "client";
 
     private static final String SPAN_SEND_MESSAGE = "SendMessage";
     private static final String SPAN_SEND_STREAMING_MESSAGE = "SendStreamingMessage";
@@ -194,18 +191,7 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             } else {
                 builder.setParent(Context.root());
             }
-            builder.setAttribute(A2AJavaAttributes.OP_OPERATION_NAME, name);
-            A2AJavaAttributeExtractors.requestAttributes(name, params)
-                    .forEach((key, value) -> setSpanAttribute(builder, key, value));
-            if (params instanceof MessageSendParams p && p.message() != null) {
-                A2AJavaAttributeExtractors.applyMessageAttributes(builder, p.message(), true);
-                applyBusinessAttributes(builder, p.message().metadata());
-                applyRegexAttributes(builder, p.message().metadata());
-            }
-            String transport = A2AJavaAttributeExtractors.transportOf(delegate);
-            if (transport != null) {
-                builder.setAttribute(A2AJavaAttributes.OP_TRANSPORT, transport);
-            }
+            CallCore.writeClientCallAttributes(builder, clientCallFields(name, params), null);
             Span span = builder.startSpan();
             applyUsageAttributes(span);
             return span;
@@ -213,6 +199,34 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             LOG.warn("a2at: failed to start client entry span {}", name, e);
             return null;
         }
+    }
+
+    private ClientCallFields clientCallFields(String name, Object params) {
+        String taskId = null;
+        String contextId = null;
+        String messageId = null;
+        String role = null;
+        List<String> extensions = null;
+        Long partsCount = null;
+        Map<String, Object> metadata = null;
+        if (params instanceof MessageSendParams p && p.message() != null) {
+            Message message = p.message();
+            taskId = message.taskId();
+            contextId = message.contextId();
+            messageId = message.messageId();
+            role = message.role() != null ? message.role().name() : null;
+            extensions = message.extensions();
+            partsCount = message.parts() != null ? (long) message.parts().size() : null;
+            metadata = message.metadata();
+        } else if (params instanceof TaskQueryParams queryParams) {
+            taskId = queryParams.id();
+        } else if (params instanceof CancelTaskParams cancelParams) {
+            taskId = cancelParams.id();
+        } else if (params instanceof TaskIdParams taskIdParams) {
+            taskId = taskIdParams.id();
+        }
+        return new ClientCallFields(name, taskId, contextId, messageId, role, extensions, partsCount,
+                A2AJavaAttributeExtractors.transportOf(delegate), metadata, config);
     }
 
     private <T> T runSimple(String spanName, Object params, @Nullable ClientCallContext context, SpanFunction<T> call)
@@ -226,14 +240,13 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             captureResponse(entry, result, spanName);
             captureResponsePayload(entry, result);
             if (entry != null) {
-                entry.setStatus(StatusCode.OK);
+                CallCore.setCallStatus(entry, null);
             }
             recordMetrics(spanName, started);
             return result;
         } catch (RuntimeException e) {
             if (entry != null) {
-                entry.recordException(e);
-                entry.setStatus(StatusCode.ERROR, String.valueOf(e.getMessage()));
+                CallCore.setCallStatus(entry, e);
             }
             recordMetrics(spanName, started);
             throw e;
@@ -250,7 +263,7 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
         Span entry = startEntrySpan(spanName, params, context);
         SpanContext entryContext = entry == null ? SpanContext.getInvalid() : entry.getSpanContext();
         if (entry != null) {
-            entry.setStatus(StatusCode.OK);
+            CallCore.setCallStatus(entry, null);
             entry.end();
         }
         AtomicReference<StreamingEventKind> currentEvent = new AtomicReference<>();
@@ -396,34 +409,6 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
         }
     }
 
-    private void applyBusinessAttributes(SpanBuilder builder, @Nullable Map<String, Object> metadata) {
-        if (metadata == null) {
-            return;
-        }
-        try {
-            String extension = AttributeExtractors.extensionNameFromMetadata(metadata);
-            if (extension != null) {
-                builder.setAttribute(A2ATAttributes.ATTR_EXTENSION_NAME, extension);
-            }
-            AttributeExtractors.negotiationAttributes(metadata)
-                    .forEach((key, value) -> setSpanAttribute(builder, key, value));
-        } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to apply business attributes", e);
-        }
-    }
-
-    private void applyRegexAttributes(SpanBuilder builder, @Nullable Map<String, Object> metadata) {
-        if (metadata == null) {
-            return;
-        }
-        try {
-            AttributeExtractors.regexAttributes(metadata, config)
-                    .forEach((key, value) -> setSpanAttribute(builder, key, value));
-        } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to apply regex attributes", e);
-        }
-    }
-
     private void applyUsageAttributes(Span span) {
         try {
             LlmUsageStash usage = LlmUsageStashHolder.getAndClear();
@@ -554,22 +539,7 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
     }
 
     private void recordMetrics(String operationName, long startedNanos) {
-        try {
-            if (!ObservabilityRuntime.isMetricEnabled() || !config.metricEnabled()) {
-                return;
-            }
-            double durationSeconds = Math.max(0L, System.nanoTime() - startedNanos) / 1_000_000_000.0;
-            Attributes attributes = Attributes.builder()
-                    .put(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, operationName)
-                    .put(A2ATAttributes.ATTR_SPAN_SIDE, SPAN_SIDE_CLIENT)
-                    .build();
-            A2AHistograms.histogram(METRIC_GEN_AI_DURATION, METRIC_UNIT, METRIC_GEN_AI_DESCRIPTION)
-                    .record(durationSeconds, attributes);
-            A2AHistograms.histogram(METRIC_TASK_DURATION, METRIC_UNIT, METRIC_TASK_DESCRIPTION)
-                    .record(durationSeconds, attributes);
-        } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to record client operation metrics", e);
-        }
+        CallCore.recordClientCallMetrics(operationName, startedNanos, config);
     }
 
     private static Map<String, String> safeHeaders(@Nullable ClientCallContext context) {
