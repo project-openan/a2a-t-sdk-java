@@ -50,6 +50,7 @@ class ObservabilityPublicApiSurfaceTest {
             "A2AJavaAttributeExtractors.java",
             "A2ATStreamObserver.java",
             "A2AHistograms.java",
+            "CallCore.java",
             "A2ATClientTransportDecorator.java",
             "A2ATRequestHandlerDecorator.java",
             "A2ATAgentExecutorDecorator.java",

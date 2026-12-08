@@ -3,6 +3,7 @@ package net.openan.a2at.sdk.observability.a2a;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -15,6 +16,7 @@ import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
 import org.a2aproject.sdk.client.transport.spi.ClientTransport;
@@ -127,5 +129,24 @@ class A2ATClientTransportDecoratorTest {
         second.getTask(new org.a2aproject.sdk.spec.TaskQueryParams("t-1"), context(null));
         assertEquals(1, exporter.getFinishedSpanItems().stream()
                 .filter(d -> d.getName().equals("GetTask")).count());
+    }
+
+    @Test
+    void cancelledSendMessagePinsM1StatusSemantics() throws A2AClientException {
+        ClientTransport delegate = new ScriptedTransport() {
+            @Override
+            public org.a2aproject.sdk.spec.EventKind sendMessage(MessageSendParams p, ClientCallContext ctx) {
+                throw new CancellationException("op cancelled");
+            }
+        };
+        A2ATClientTransportDecorator decorator = new A2ATClientTransportDecorator(
+                delegate, A2ATObservabilityConfig.fromEnv());
+
+        assertThrows(CancellationException.class, () -> decorator.sendMessage(params(), context(null)));
+
+        SpanData span = find("SendMessage");
+        assertEquals(io.opentelemetry.api.trace.StatusCode.ERROR, span.getStatus().getStatusCode());
+        assertEquals("cancelled", span.getStatus().getDescription());
+        assertEquals(0, span.getEvents().size());
     }
 }
