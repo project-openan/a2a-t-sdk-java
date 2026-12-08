@@ -144,7 +144,7 @@ final class DefaultSemanticValidator implements SemanticValidator<TemplateUri> {
             response = llmClient.structured(messages, outputSchema, null, null);
         } catch (LLMError error) {
             Map<String, String> facts = Map.of(
-                    "provider", llmClient.getClass().getSimpleName(),
+                    "provider", llmClient.provider(),
                     "reason", String.valueOf(error.getMessage()));
             throw new ContentValidationException(
                     ErrorCatalog.LLM_INVOCATION_FAILED.getCode(),

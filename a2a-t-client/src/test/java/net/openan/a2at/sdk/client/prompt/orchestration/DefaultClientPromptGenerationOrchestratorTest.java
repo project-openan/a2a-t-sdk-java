@@ -943,6 +943,50 @@ class DefaultClientPromptGenerationOrchestratorTest {
     }
 
     @Test
+    void llmFailuresRenderTheConfiguredProviderFact() {
+        PromptSlotValueExtractor extractor = new PromptSlotValueExtractor() {
+            @Override
+            public String provider() {
+                return "qwen-compatible";
+            }
+
+            @Override
+            public StructuredSlotExtractionResult extractSlots(Object userInput, String scenarioCode, String language) {
+                throw new LLMRuntimeError("transport down");
+            }
+        };
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new RecordingScenarioRecognizer(), new FakeTemplateLoader("Site: {site}"), extractor);
+
+        PromptGenerationException error = assertThrows(
+                PromptGenerationException.class,
+                () -> orchestrator.generateTaskPromptFromText("Analyze Site A.", StandardTemplates.ENERGY_SAVING));
+
+        assertTrue(error.getMessage().contains("provider qwen-compatible"));
+        assertTrue(error.getMessage().contains("transport down"));
+    }
+
+    @Test
+    void llmFailuresFallBackToTheExtractorClassWhenProviderIsUnavailable() {
+        class RaisingSlotExtractor implements PromptSlotValueExtractor {
+            @Override
+            public StructuredSlotExtractionResult extractSlots(Object userInput, String scenarioCode, String language) {
+                throw new LLMRuntimeError(null);
+            }
+        }
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new RecordingScenarioRecognizer(), new FakeTemplateLoader("Site: {site}"), new RaisingSlotExtractor());
+
+        PromptGenerationException error = assertThrows(
+                PromptGenerationException.class,
+                () -> orchestrator.generateTaskPromptFromText("Analyze Site A.", StandardTemplates.ENERGY_SAVING));
+
+        assertEquals("llm.invocation_failed", error.getCode());
+        assertTrue(error.getMessage().contains("provider RaisingSlotExtractor"));
+        assertTrue(error.getMessage().contains("null"));
+    }
+
+    @Test
     void generateTaskPromptMapsLlmResponseContractErrorToResultFailure() {
         DefaultClientPromptGenerationOrchestrator orchestrator = new DefaultClientPromptGenerationOrchestrator(
                 (normalizedInput, scenarios, systemPrompt, userPrompt) ->

@@ -383,6 +383,18 @@ class DefaultStructuredPromptSlotValueExtractorTest {
     }
 
     @Test
+    void providerDelegatesToTheConfiguredLlmClient() {
+        RecordingClient llmClient = new RecordingClient("{\"slots\":{},\"slot_errors\":[]}");
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(scenarioCode, List.of()),
+                "Extract slots from the input.",
+                "Return slots as JSON.");
+
+        assertEquals("qwen-compatible", extractor.provider());
+    }
+
+    @Test
     void unknownSlotErrorCodeFallsBackToSlotRuleViolation() {
         RecordingClient llmClient = new RecordingClient(
                 """
@@ -424,6 +436,11 @@ class DefaultStructuredPromptSlotValueExtractorTest {
 
         private RecordingClient(String payload) {
             this.payload = payload;
+        }
+
+        @Override
+        public String provider() {
+            return "qwen-compatible";
         }
 
         @Override

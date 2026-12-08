@@ -76,6 +76,11 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
     }
 
     @Override
+    public String provider() {
+        return llmClient.provider();
+    }
+
+    @Override
     public StructuredSlotExtractionResult extractSlots(Object userInput, String scenarioCode, String language) {
         return doExtractSlots(userInput, scenarioCode, language, null);
     }

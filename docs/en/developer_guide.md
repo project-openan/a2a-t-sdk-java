@@ -1999,9 +1999,12 @@ The sample configuration file provided by the SDK is `env.example`. When constru
 | `A2AT_LLM_MODEL` | Model name |
 | `A2AT_LLM_API_KEY` | LLM API key |
 | `A2AT_LLM_BASE_URL` | LLM service address (OpenAI-compatible) |
-| `A2AT_LLM_MAX_TOKENS` | Maximum number of generated tokens for completion calls; sample value `2000`, provider default when left empty |
+| `A2AT_LLM_MAX_TOKENS` | Maximum number of generated tokens for structured completion calls; default `16384` (leaves room for a reasoning model's thinking plus the JSON object); `none`/`null` disables the cap and leaves the provider parameter unset; zero, negative and non-integer values are configuration errors |
 | `A2AT_LLM_TEMPERATURE` | Sampling temperature; sample value `0`, provider default when left empty |
 | `A2AT_LLM_TIMEOUT_SECONDS` | LLM request timeout in seconds; sample value `60`, provider default when left empty |
+| `A2AT_LLM_TIMEOUT_RETRIES` | Extra attempts after a transport timeout; range 0-5, default `0` |
+| `A2AT_LLM_RESPONSE_FORMAT` | Structured response mode; `json_schema` enforces the supplied schema, `json_object` is a portable fallback; default `json_schema` |
+| `A2AT_LLM_EXTRA_BODY` | Optional provider-specific request fields as a JSON object, forwarded verbatim; not set when left empty |
 | `A2AT_LLM_HISTORY_WINDOW` | Number of session history messages to keep, default `10` |
 | `A2AT_LLM_REASONING_EFFORT` | Reasoning effort level; one of `none`/`minimal`/`low`/`medium`/`high`/`xhigh`, not set when left empty |
 | `A2AT_LLM_DISABLE_SYSTEM_PROXY` | Whether to bypass the system HTTP proxy when accessing the LLM, default `false` |

@@ -20,6 +20,7 @@
 package net.openan.a2at.sdk.server.metadata;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import net.openan.a2at.sdk.core.exception.A2ATError;
@@ -53,6 +54,11 @@ public final class LlmBackedPromptMetadataExtractor implements ServerPromptMetad
 
     /** Default reason rendered into {@code scenario.not_matched} when the recognizer reports none. */
     private static final String DEFAULT_SCENARIO_REASON = "scenario recognition failed";
+
+    private static final String SLOT_EXTRACTION_STAGE = "slot_extraction";
+
+    private static final List<String> RESPONSE_CONTRACT_MARKERS = List.of(
+            "returned invalid json", "returned empty content", "must return a json object", "response did not include");
 
     private final ScenarioRecognizer scenarioRecognizer;
 
@@ -95,10 +101,41 @@ public final class LlmBackedPromptMetadataExtractor implements ServerPromptMetad
         String scenarioCode = recognitionResult.scenarioCode();
         String templateText = loadTemplate(scenarioCode);
         PromptSlotSchema slotSchema = slotSchemaLoader.loadSlotSchema(scenarioCode, language);
-        StructuredSlotExtractionResult extractionResult =
-                slotValueExtractor.extractSlots(processedPromptText, scenarioCode, language);
+        StructuredSlotExtractionResult extractionResult = extractSlots(processedPromptText, scenarioCode);
         validateExtractionResult(extractionResult, slotSchema);
         return new ProcessedPromptMetadata(scenarioCode, language, templateText, Map.copyOf(extractionResult.slots()));
+    }
+
+    private StructuredSlotExtractionResult extractSlots(String processedPromptText, String scenarioCode) {
+        try {
+            return slotValueExtractor.extractSlots(processedPromptText, scenarioCode, language);
+        } catch (PromptComplianceCheckException error) {
+            throw error;
+        } catch (RuntimeException error) {
+            if (isResponseContractViolation(error)) {
+                throw new PromptComplianceCheckException(
+                        ErrorCatalog.LLM_RESPONSE_INVALID,
+                        language,
+                        Map.of("step", "slot extraction"),
+                        SLOT_EXTRACTION_STAGE,
+                        error);
+            }
+            String provider = slotValueExtractor.provider();
+            if (provider == null || provider.isBlank()) {
+                provider = slotValueExtractor.getClass().getSimpleName();
+            }
+            throw new PromptComplianceCheckException(
+                    ErrorCatalog.LLM_INVOCATION_FAILED,
+                    language,
+                    Map.of("provider", provider, "reason", String.valueOf(error.getMessage())),
+                    SLOT_EXTRACTION_STAGE,
+                    error);
+        }
+    }
+
+    private static boolean isResponseContractViolation(RuntimeException error) {
+        String message = error.getMessage() == null ? "" : error.getMessage().toLowerCase(Locale.ROOT);
+        return RESPONSE_CONTRACT_MARKERS.stream().anyMatch(message::contains);
     }
 
     private ScenarioRecognitionResult resolveScenario(String processedPromptText) {

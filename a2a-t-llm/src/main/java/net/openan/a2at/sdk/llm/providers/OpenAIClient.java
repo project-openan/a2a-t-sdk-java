@@ -6,17 +6,24 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openai.client.okhttp.OkHttpClient;
 import com.openai.core.ClientOptions;
+import com.openai.core.JsonNumber;
 import com.openai.core.JsonValue;
 import com.openai.core.ObjectMappers;
+import com.openai.errors.OpenAIIoException;
 import com.openai.models.ReasoningEffort;
+import com.openai.models.ResponseFormatJsonObject;
 import com.openai.models.ResponseFormatJsonSchema;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionMessageParam;
 import com.openai.models.chat.completions.ChatCompletionSystemMessageParam;
 import com.openai.models.chat.completions.ChatCompletionUserMessageParam;
+import com.openai.models.completions.CompletionUsage;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.Proxy;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -28,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
@@ -91,6 +99,11 @@ public class OpenAIClient implements LLMClient {
         this.executor = executor == null ? this::executeWithSdk : executor;
     }
 
+    @Override
+    public String provider() {
+        return config.provider();
+    }
+
     /**
      * Observes the JSON SDK parameters immediately before invocation. A null observer disables observation. This hook
      * does not observe transport retries or other requests created below the SDK method layer.
@@ -125,7 +138,27 @@ public class OpenAIClient implements LLMClient {
                     maxTokens == null ? config.maxTokens() : maxTokens);
         }
         try {
-            ChatCompletion response = executor.apply(config, params);
+            ChatCompletion response = null;
+            int attempts = config.timeoutRetries() + 1;
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    response = executor.apply(config, params);
+                    break;
+                } catch (LLMConfigError error) {
+                    throw error;
+                } catch (Exception error) {
+                    if (!isTransportTimeout(error)) {
+                        throw error;
+                    }
+                    if (attempt >= attempts) {
+                        throw new LLMRuntimeError(
+                                config.provider() + " invocation timed out after " + attempts + " attempt(s): "
+                                        + error.getMessage(),
+                                error);
+                    }
+                    log.warn("{} invocation timed out (attempt {}/{}); retrying", config.provider(), attempt, attempts);
+                }
+            }
             LLMResponse parsed = parseResponse(response);
             if (debugEnabled) {
                 logResponse(startNanos, response);
@@ -144,13 +177,35 @@ public class OpenAIClient implements LLMClient {
         }
     }
 
+    private static boolean isTransportTimeout(Throwable error) {
+        if (!(error instanceof OpenAIIoException)) {
+            return false;
+        }
+        Throwable current = error.getCause();
+        while (current != null) {
+            if (current instanceof SocketTimeoutException
+                    || current instanceof HttpTimeoutException
+                    || current instanceof TimeoutException) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                return false;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
     @SuppressWarnings("deprecation")
     private ChatCompletionCreateParams buildStructuredParams(
             List<Map<String, String>> messages, Map<String, Object> jsonSchema, Double temperature, Integer maxTokens) {
-        ChatCompletionCreateParams.Builder builder = ChatCompletionCreateParams.builder()
-                .model(config.model())
-                .messages(mapMessages(messages))
-                .jsonSchemaResponseFormat(jsonSchemaResponse(jsonSchema));
+        ChatCompletionCreateParams.Builder builder =
+                ChatCompletionCreateParams.builder().model(config.model()).messages(mapMessages(messages));
+        if (LLMClientConfig.DEFAULT_RESPONSE_FORMAT.equals(config.responseFormat())) {
+            builder.jsonSchemaResponseFormat(jsonSchemaResponse(jsonSchema));
+        } else {
+            builder.responseFormat(ResponseFormatJsonObject.builder().build());
+        }
         Double resolvedTemperature = temperature == null ? config.temperature() : temperature;
         Integer resolvedMaxTokens = maxTokens == null ? config.maxTokens() : maxTokens;
         if (resolvedTemperature != null) {
@@ -161,6 +216,9 @@ public class OpenAIClient implements LLMClient {
         }
         if (config.reasoningEffort() != null && !config.reasoningEffort().isBlank()) {
             builder.reasoningEffort(ReasoningEffort.of(config.reasoningEffort()));
+        }
+        if (config.extraBody() != null && !config.extraBody().isEmpty()) {
+            config.extraBody().forEach((key, value) -> builder.putAdditionalBodyProperty(key, JsonValue.from(value)));
         }
         return builder.build();
     }
@@ -339,18 +397,50 @@ public class OpenAIClient implements LLMClient {
     private static Map<String, Integer> mapUsage(ChatCompletion response) {
         Map<String, Integer> usage = new LinkedHashMap<>();
         if (response.usage().isEmpty()) {
-            usage.put("prompt_tokens", 0);
-            usage.put("completion_tokens", 0);
-            usage.put("total_tokens", 0);
             return usage;
         }
-        usage.put(
-                "prompt_tokens", Math.toIntExact(response.usage().orElseThrow().promptTokens()));
-        usage.put(
-                "completion_tokens",
-                Math.toIntExact(response.usage().orElseThrow().completionTokens()));
-        usage.put("total_tokens", Math.toIntExact(response.usage().orElseThrow().totalTokens()));
+        CompletionUsage providerUsage = response.usage().orElseThrow();
+        int promptTokens = Math.toIntExact(providerUsage.promptTokens());
+        int completionTokens = Math.toIntExact(providerUsage.completionTokens());
+        int totalTokens = Math.toIntExact(providerUsage.totalTokens());
+        usage.put("prompt_tokens", promptTokens);
+        usage.put("completion_tokens", completionTokens);
+        usage.put("total_tokens", totalTokens == 0 ? promptTokens + completionTokens : totalTokens);
+        Integer cached = cachedTokens(providerUsage);
+        if (cached != null) {
+            usage.put("cached", cached);
+        }
         return usage;
+    }
+
+    private static Integer cachedTokens(CompletionUsage providerUsage) {
+        Long openAiCached = providerUsage
+                .promptTokensDetails()
+                .flatMap(CompletionUsage.PromptTokensDetails::cachedTokens)
+                .orElse(null);
+        if (openAiCached != null && openAiCached >= Integer.MIN_VALUE && openAiCached <= Integer.MAX_VALUE) {
+            return openAiCached.intValue();
+        }
+        JsonValue cacheHits = providerUsage._additionalProperties().get("prompt_cache_hit_tokens");
+        if (cacheHits instanceof JsonNumber number) {
+            return integralInt(number.value());
+        }
+        return null;
+    }
+
+    private static Integer integralInt(Number value) {
+        if (value instanceof Byte || value instanceof Short || value instanceof Integer) {
+            return value.intValue();
+        }
+        if (value instanceof Long longValue && longValue >= Integer.MIN_VALUE && longValue <= Integer.MAX_VALUE) {
+            return longValue.intValue();
+        }
+        if (value instanceof BigInteger bigInteger
+                && bigInteger.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) >= 0
+                && bigInteger.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) <= 0) {
+            return bigInteger.intValue();
+        }
+        return null;
     }
 
     private static Map<String, Object> mapMetadata(ChatCompletion response) {

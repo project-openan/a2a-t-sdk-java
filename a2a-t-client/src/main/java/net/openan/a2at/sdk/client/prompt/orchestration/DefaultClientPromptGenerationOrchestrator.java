@@ -246,7 +246,7 @@ public final class DefaultClientPromptGenerationOrchestrator implements ClientPr
                     Map.of("template_uri", recognition.scenarioCode(), "reason", error.getMessage()),
                     "generation");
         } catch (A2ATError error) {
-            return failure(ErrorCatalog.LLM_INVOCATION_FAILED, Map.of("reason", error.getMessage()), "generation");
+            return failure(ErrorCatalog.LLM_INVOCATION_FAILED, llmInvocationFacts(error), "generation");
         }
     }
 
@@ -361,7 +361,7 @@ public final class DefaultClientPromptGenerationOrchestrator implements ClientPr
         } catch (A2ATError e) {
             throw new PromptGenerationException(
                     ErrorCatalog.LLM_INVOCATION_FAILED.getCode(),
-                    render(ErrorCatalog.LLM_INVOCATION_FAILED, Map.of("reason", e.getMessage())),
+                    render(ErrorCatalog.LLM_INVOCATION_FAILED, llmInvocationFacts(e)),
                     e);
         }
         List<SlotValidationError> extractionErrors = mapSlotErrors(extractionResult.slotErrors());
@@ -515,8 +515,16 @@ public final class DefaultClientPromptGenerationOrchestrator implements ClientPr
         }
         return new PromptGenerationFailure(
                 ErrorCatalog.LLM_INVOCATION_FAILED.getCode(),
-                render(ErrorCatalog.LLM_INVOCATION_FAILED, Map.of("reason", error.getMessage())),
+                render(ErrorCatalog.LLM_INVOCATION_FAILED, llmInvocationFacts(error)),
                 "generation");
+    }
+
+    private Map<String, String> llmInvocationFacts(Throwable error) {
+        String provider = slotValueExtractor.provider();
+        if (provider == null || provider.isBlank()) {
+            provider = slotValueExtractor.getClass().getSimpleName();
+        }
+        return Map.of("provider", provider, "reason", String.valueOf(error.getMessage()));
     }
 
     private PromptGenerationException llmException(LLMError error, String step) {
