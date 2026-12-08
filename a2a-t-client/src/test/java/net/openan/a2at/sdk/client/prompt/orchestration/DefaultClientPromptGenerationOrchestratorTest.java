@@ -1091,6 +1091,32 @@ class DefaultClientPromptGenerationOrchestratorTest {
     }
 
     @Test
+    void generateFromTextPreservesUnclearIntentCodeAndFacts() {
+        PromptSlotValueExtractor extractor = (userInput, scenarioCode, language) -> new StructuredSlotExtractionResult(
+                Map.of("operationType", "调优"),
+                List.of(new StructuredSlotValidationError(
+                        "operationType",
+                        "slot.intent_unclear",
+                        null,
+                        Map.of("slot_label", "Operation Type", "actual", "调优"))));
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new RecordingScenarioRecognizer(), new FakeTemplateLoader("Operation: {operationType}"), extractor);
+
+        PromptGenerationException error = assertThrows(
+                PromptGenerationException.class,
+                () -> orchestrator.generateTaskPromptFromText("调优", StandardTemplates.ENERGY_SAVING));
+
+        assertEquals("slot.intent_unclear", error.getCode());
+        assertEquals(1, error.failedParameters().size());
+        assertEquals(
+                Map.of("slot_label", "Operation Type", "actual", "调优"),
+                error.failedParameters().get(0).facts());
+        assertEquals(
+                "The value of 'Operation Type' (调优) expresses an unclear intent",
+                error.failedParameters().get(0).message());
+    }
+
+    @Test
     void generateFromTemplateUriWithMetadataEmptyInputProducesSlotValidationError() {
         PromptSlotSchemaLoader schemaLoader = (scenarioCode, language) -> new PromptSlotSchema(
                 scenarioCode,

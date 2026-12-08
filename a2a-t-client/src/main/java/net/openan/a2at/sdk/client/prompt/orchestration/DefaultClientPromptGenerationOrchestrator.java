@@ -20,6 +20,7 @@
 package net.openan.a2at.sdk.client.prompt.orchestration;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -464,6 +465,8 @@ public final class DefaultClientPromptGenerationOrchestrator implements ClientPr
         } else if (ErrorCatalog.SLOT_CONSTRAINT_VIOLATED.getCode().equals(error.code())
                 || LEGACY_CODE_INVALID_VALUE.equals(error.code())) {
             entry = ErrorCatalog.SLOT_CONSTRAINT_VIOLATED;
+        } else if (ErrorCatalog.SLOT_INTENT_UNCLEAR.getCode().equals(error.code())) {
+            entry = ErrorCatalog.SLOT_INTENT_UNCLEAR;
         } else {
             LOGGER.warn(
                     "Unknown slot-extraction error code '{}' mapped to '{}'.",
@@ -471,8 +474,16 @@ public final class DefaultClientPromptGenerationOrchestrator implements ClientPr
                     ErrorCatalog.SLOT_RULE_VIOLATION.getCode());
             entry = ErrorCatalog.SLOT_RULE_VIOLATION;
         }
-        Map<String, String> facts = Map.of("slot_label", label);
-        return new SlotValidationError(label, entry.getCode(), render(entry, facts), facts);
+        Map<String, String> facts = new LinkedHashMap<>();
+        facts.put("slot_label", label);
+        if (error.facts() != null) {
+            error.facts().forEach((key, value) -> {
+                if (key != null && value != null && !value.isBlank()) {
+                    facts.put(key, value);
+                }
+            });
+        }
+        return new SlotValidationError(label, entry.getCode(), render(entry, facts), Map.copyOf(facts));
     }
 
     private SlotValidationError notProvidedError(String slotName, String slotLabel) {

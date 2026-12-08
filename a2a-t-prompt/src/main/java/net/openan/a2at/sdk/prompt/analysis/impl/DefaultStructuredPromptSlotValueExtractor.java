@@ -169,10 +169,41 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
         List<String> slotNames = slotSchema.slotDefinitions().stream()
                 .map(PromptSlotDefinition::name)
                 .toList();
+        Map<String, Object> slotProperties = new LinkedHashMap<>();
+        for (String slotName : slotNames) {
+            slotProperties.put(slotName, Map.of("type", List.of("string", "null")));
+        }
+        Map<String, Object> errorProperties = new LinkedHashMap<>();
+        errorProperties.put("slot_name", Map.of("type", "string", "enum", slotNames));
+        errorProperties.put(
+                "code",
+                Map.of(
+                        "type",
+                        "string",
+                        "enum",
+                        List.of(
+                                "slot.not_provided",
+                                "slot.constraint_violated",
+                                "slot.intent_unclear",
+                                "missing_input",
+                                "invalid_value")));
+        errorProperties.put("facts", Map.of("type", "object", "additionalProperties", Map.of("type", "string")));
+        errorProperties.put("message", Map.of("type", "string"));
+        Map<String, Object> errorItem = new LinkedHashMap<>();
+        errorItem.put("type", "object");
+        errorItem.put("additionalProperties", false);
+        errorItem.put("required", List.of("slot_name", "code"));
+        errorItem.put("properties", errorProperties);
+        Map<String, Object> slots = new LinkedHashMap<>();
+        slots.put("type", "object");
+        slots.put("additionalProperties", false);
+        slots.put("required", slotNames);
+        slots.put("properties", slotProperties);
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");
+        schema.put("additionalProperties", false);
         schema.put("required", List.of("slots", "slot_errors"));
-        schema.put("slotNames", slotNames);
+        schema.put("properties", Map.of("slots", slots, "slot_errors", Map.of("type", "array", "items", errorItem)));
         return schema;
     }
 

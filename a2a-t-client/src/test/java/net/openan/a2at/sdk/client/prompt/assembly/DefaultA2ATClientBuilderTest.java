@@ -61,7 +61,8 @@ class DefaultA2ATClientBuilderTest {
         config = new A2ATConfig(
                 new net.openan.a2at.sdk.core.model.PromptRuntimeConfig(
                         config.prompt().language(), config.prompt().sourceType(), resolvedRoot),
-                config.llm(), config.inputLimits());
+                config.llm(),
+                config.inputLimits());
 
         DefaultA2ATClientBuilder builder =
                 DefaultA2ATClientBuilder.builder().config(config).envPath(envFile);
@@ -88,7 +89,8 @@ class DefaultA2ATClientBuilderTest {
         config = new A2ATConfig(
                 new net.openan.a2at.sdk.core.model.PromptRuntimeConfig(
                         config.prompt().language(), config.prompt().sourceType(), resolvedRoot),
-                config.llm(), config.inputLimits());
+                config.llm(),
+                config.inputLimits());
 
         DefaultA2ATClientBuilder builder =
                 DefaultA2ATClientBuilder.builder().config(config).envPath(envFile);
@@ -187,13 +189,25 @@ class DefaultA2ATClientBuilderTest {
             CLIENT_INSTANCE_COUNT.incrementAndGet();
         }
 
+        private static Object slotNames(Map<String, Object> jsonSchema) {
+            if (jsonSchema.get("slotNames") instanceof List<?> names) {
+                return names;
+            }
+            if (jsonSchema.get("properties") instanceof Map<?, ?> properties
+                    && properties.get("slots") instanceof Map<?, ?> slots
+                    && slots.get("properties") instanceof Map<?, ?> slotProperties) {
+                return slotProperties.keySet().stream().map(String::valueOf).toList();
+            }
+            return null;
+        }
+
         @Override
         public LLMResponse structured(
                 List<Map<String, String>> messages,
                 Map<String, Object> jsonSchema,
                 Double temperature,
                 Integer maxTokens) {
-            Object slotNames = jsonSchema.get("slotNames");
+            Object slotNames = slotNames(jsonSchema);
             StringBuilder slots = new StringBuilder("{");
             if (slotNames instanceof List<?> names) {
                 for (int i = 0; i < names.size(); i++) {

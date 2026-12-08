@@ -347,6 +347,40 @@ class DefaultStructuredPromptSlotValueExtractorTest {
     }
 
     @Test
+    void slotExtractionSchemaIncludesUnclearIntentErrorCode() {
+        RecordingClient llmClient = new RecordingClient("{\"slots\":{\"site\":\"Site A\"},\"slot_errors\":[]}");
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(
+                        scenarioCode,
+                        List.of(new PromptSlotDefinition(
+                                "site", true, "string", null, null, null, null, null, null, null))),
+                "Extract slots from the input.",
+                "Return slots as JSON.");
+
+        extractor.extractSlots("Analyze Site A.", "ran-energy-saving", "en-US");
+
+        assertEquals(
+                List.of(
+                        "slot.not_provided",
+                        "slot.constraint_violated",
+                        "slot.intent_unclear",
+                        "missing_input",
+                        "invalid_value"),
+                schemaValue(
+                        llmClient.lastJsonSchema(),
+                        "properties",
+                        "slot_errors",
+                        "items",
+                        "properties",
+                        "code",
+                        "enum"));
+        assertEquals(
+                List.of("string", "null"),
+                schemaValue(llmClient.lastJsonSchema(), "properties", "slots", "properties", "site", "type"));
+    }
+
+    @Test
     void slotErrorsAreParsedWithFactsAndRenderedMessage() {
         RecordingClient llmClient = new RecordingClient(
                 """
@@ -428,11 +462,21 @@ class DefaultStructuredPromptSlotValueExtractorTest {
                 result.slotErrors().get(0).facts());
     }
 
+    private static Object schemaValue(Map<String, Object> schema, String... path) {
+        Object current = schema;
+        for (String segment : path) {
+            current = ((Map<?, ?>) current).get(segment);
+        }
+        return current;
+    }
+
     private static final class RecordingClient implements LLMClient {
 
         private final String payload;
 
         private List<Map<String, String>> lastMessages;
+
+        private Map<String, Object> lastJsonSchema;
 
         private RecordingClient(String payload) {
             this.payload = payload;
@@ -450,7 +494,12 @@ class DefaultStructuredPromptSlotValueExtractorTest {
                 Double temperature,
                 Integer maxTokens) {
             this.lastMessages = messages;
+            this.lastJsonSchema = jsonSchema;
             return new LLMResponse(payload, "test-model", Map.of("prompt_tokens", 1, "completion_tokens", 1), Map.of());
+        }
+
+        Map<String, Object> lastJsonSchema() {
+            return lastJsonSchema;
         }
 
         String lastUserContent() {
