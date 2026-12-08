@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.server.api;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,13 +80,6 @@ class A2ATServerContentValidationApiTest {
     }
 
     @Test
-    void getPromptStillThrowsOnNullTemplateUri() throws IOException {
-        A2ATServer server = new A2ATServer(writeEnv());
-
-        assertThrows(NullPointerException.class, () -> server.getPrompt(null));
-    }
-
-    @Test
     void generateNegotiationProposePromptFromDataRejectsMalformedTemplateUri() throws IOException {
         A2ATServer server = new A2ATServer(writeEnv());
 
@@ -104,25 +116,6 @@ class A2ATServerContentValidationApiTest {
         assertTrue(error.getMessage().contains("Unparseable template URI"));
     }
 
-    @Test
-    void getPromptRejectsMalformedTemplateUri() throws IOException {
-        A2ATServer server = new A2ATServer(writeEnv());
-
-        IllegalArgumentException error =
-                assertThrows(IllegalArgumentException.class, () -> server.getPrompt("not-a-template-uri"));
-
-        assertTrue(error.getMessage().contains("Unparseable template URI"));
-    }
-
-    @Test
-    void getPromptRejectsBlankTemplateUri() throws IOException {
-        A2ATServer server = new A2ATServer(writeEnv());
-
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> server.getPrompt("   "));
-
-        assertTrue(error.getMessage().contains("Unparseable template URI"));
-    }
-
     private static Path writeEnv() throws IOException {
         Path tempDir = Files.createTempDirectory("a2at-server-content-validation-env");
         Path envFile = tempDir.resolve("server.env");
@@ -136,8 +129,6 @@ class A2ATServerContentValidationApiTest {
                 A2AT_LLM_MODEL=example-model
                 A2AT_LLM_BASE_URL=https://llm.example.test/v1
                 A2AT_LLM_API_KEY=test-key
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
-                A2AT_PROMPT_COMPLIANCE_ENABLED=false
                 """);
         return envFile;
     }

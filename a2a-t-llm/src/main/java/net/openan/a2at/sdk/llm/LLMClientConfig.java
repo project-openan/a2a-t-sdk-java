@@ -1,8 +1,11 @@
 package net.openan.a2at.sdk.llm;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import net.openan.a2at.sdk.core.model.LlmConfig;
@@ -27,6 +30,9 @@ import org.apache.commons.lang3.StringUtils;
  *     (timestamp, token usage, elapsed time) are recorded at DEBUG level independently of this flag
  * @param reasoningEffort optional reasoning effort for reasoning models (none/minimal/low/medium/high/xhigh); null
  *     leaves the parameter unset
+ * @param extraBody provider-specific fields merged into the request body; null or empty sends nothing
+ * @param responseFormat structured response format ({@code json_schema} or {@code json_object})
+ * @param timeoutRetries extra attempts made after a transport timeout (0-5)
  * @since 2026-06
  */
 public record LLMClientConfig(
@@ -43,7 +49,14 @@ public record LLMClientConfig(
         boolean disableSystemProxy,
         boolean sslVerify,
         boolean detailLogEnabled,
-        String reasoningEffort) {
+        String reasoningEffort,
+        Map<String, Object> extraBody,
+        String responseFormat,
+        int timeoutRetries) {
+
+    public static final String DEFAULT_RESPONSE_FORMAT = "json_schema";
+
+    public static final int MAX_TIMEOUT_RETRIES = 5;
 
     private static final int MAX_HISTORY_WINDOW = 100;
 
@@ -53,6 +66,49 @@ public record LLMClientConfig(
 
     private static final Set<String> VALID_REASONING_EFFORTS =
             Set.of("none", "minimal", "low", "medium", "high", "xhigh");
+
+    public LLMClientConfig {
+        if (extraBody != null) {
+            extraBody = Collections.unmodifiableMap(new LinkedHashMap<>(extraBody));
+        }
+        responseFormat = StringUtils.defaultIfBlank(responseFormat, DEFAULT_RESPONSE_FORMAT);
+    }
+
+    /** Constructor predating provider-specific structured-request options. */
+    public LLMClientConfig(
+            String provider,
+            String model,
+            String apiKey,
+            String baseUrl,
+            int historyWindow,
+            Integer maxTokens,
+            Double temperature,
+            Double timeoutSeconds,
+            int sessionMaxTotal,
+            int sessionMaxPerProvider,
+            boolean disableSystemProxy,
+            boolean sslVerify,
+            boolean detailLogEnabled,
+            String reasoningEffort) {
+        this(
+                provider,
+                model,
+                apiKey,
+                baseUrl,
+                historyWindow,
+                maxTokens,
+                temperature,
+                timeoutSeconds,
+                sessionMaxTotal,
+                sessionMaxPerProvider,
+                disableSystemProxy,
+                sslVerify,
+                detailLogEnabled,
+                reasoningEffort,
+                null,
+                DEFAULT_RESPONSE_FORMAT,
+                0);
+    }
 
     /** Pre-{@code sslVerify} signature kept for binary compatibility; TLS peer verification stays enabled. */
     public LLMClientConfig(
@@ -82,7 +138,10 @@ public record LLMClientConfig(
                 disableSystemProxy,
                 true,
                 false,
-                reasoningEffort);
+                reasoningEffort,
+                null,
+                DEFAULT_RESPONSE_FORMAT,
+                0);
     }
 
     /**
@@ -116,7 +175,10 @@ public record LLMClientConfig(
                 llmConfig.disableSystemProxy(),
                 llmConfig.sslVerify(),
                 llmConfig.detailLogEnabled(),
-                reasoningEffort);
+                reasoningEffort,
+                llmConfig.extraBody(),
+                validateResponseFormat(llmConfig.responseFormat()),
+                validateTimeoutRetries(llmConfig.timeoutRetries()));
     }
 
     private static void validateParseErrors(LlmConfig llmConfig) {
@@ -162,6 +224,26 @@ public record LLMClientConfig(
             throw new LLMConfigError("LLM configuration key 'sessionMaxTotal' (" + llmConfig.sessionMaxTotal()
                     + ") must be >= 'sessionMaxPerProvider' (" + llmConfig.sessionMaxPerProvider() + ")");
         }
+    }
+
+    private static String validateResponseFormat(String rawValue) {
+        if (StringUtils.isBlank(rawValue)) {
+            return DEFAULT_RESPONSE_FORMAT;
+        }
+        String normalized = rawValue.trim().toLowerCase(Locale.ROOT);
+        if (!Set.of("json_object", "json_schema").contains(normalized)) {
+            throw new LLMConfigError(
+                    "Invalid responseFormat value '" + normalized + "'. Valid values: [json_object, json_schema]");
+        }
+        return normalized;
+    }
+
+    private static int validateTimeoutRetries(int value) {
+        if (value < 0 || value > MAX_TIMEOUT_RETRIES) {
+            throw new LLMConfigError(
+                    "LLM configuration key 'timeoutRetries' must be between 0 and " + MAX_TIMEOUT_RETRIES);
+        }
+        return value;
     }
 
     private static String validateReasoningEffort(String rawValue) {

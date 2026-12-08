@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.corpus.engine;
 
 import java.nio.file.Path;
@@ -11,6 +30,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.TestInstance;
+import org.opentest4j.TestAbortedException;
+import net.openan.a2at.sdk.corpus.engine.config.CorpusEnvConfig;
+import net.openan.a2at.sdk.corpus.engine.config.CorpusLanguage;
 import net.openan.a2at.sdk.corpus.engine.discover.ScenarioScanner;
 import net.openan.a2at.sdk.corpus.engine.engine.WorkflowEngine;
 import net.openan.a2at.sdk.corpus.engine.llm.RecordingMeteredLlmClient;
@@ -27,6 +49,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Base class of every {@code -T} workflow suite. A concrete suite declares only its extension folder, its workflow
  * type (from_text / from_data), the consumed case file and the runtime kind; scenario discovery, case loading,
  * execution, expectation comparison and transcript/summary writing are all inherited.
+ *
+ * <p>{@code A2AT_LANGUAGE} (default {@code zh-CN}) selects the prompt language and the case-file variant, for example
+ * {@code input_case_from_text_en-US.json}; a language without any committed case file aborts with an actionable
+ * message instead of failing. Non-default languages suffix the transcript and summary file names with the language,
+ * so the Chinese run results are not overwritten.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class CorpusWorkFlowSuite {
@@ -59,9 +86,15 @@ public abstract class CorpusWorkFlowSuite {
     public static final String API_VALIDATE_NEGOTIATION_REJECT = "validateRejectPromptAndDataFilling";
     public static final String API_VALIDATE_NEGOTIATION_ABORT = "validateAbortPromptAndDataFilling";
 
+    public static final String API_GENERATE_NOTIFICATION_FROM_TEXT = "generateNotificationPromptFromText";
+    public static final String API_GENERATE_NOTIFICATION_FROM_DATA = "generateNotificationPromptFromDataWithSchema";
+    public static final String API_VALIDATE_NOTIFICATION = "validateNotificationPromptAndDataFilling";
+
     private static volatile SdkRuntimeAssembler.Runtime taskRuntimeSingleton;
 
     private static volatile SdkRuntimeAssembler.NegotiationRuntime negotiationRuntimeSingleton;
+
+    private static volatile SdkRuntimeAssembler.NotificationRuntime notificationRuntimeSingleton;
 
     private final List<WorkflowEngine.CaseResult> results = new ArrayList<>();
 
@@ -76,7 +109,7 @@ public abstract class CorpusWorkFlowSuite {
     /** Flow type used for the transcript and summary file names: {@code from_text} or {@code from_data}. */
     protected abstract String flowType();
 
-    /** Runtime kind: {@code "task"} (default) or {@code "negotiation"}. */
+    /** Runtime kind: {@code "task"} (default), {@code "negotiation"} or {@code "notification"}. */
     protected String runtimeKind() {
         return "task";
     }
@@ -86,25 +119,39 @@ public abstract class CorpusWorkFlowSuite {
 
     @TestFactory
     Stream<DynamicTest> corpusCases() {
+        String language = CorpusEnvConfig.resolveLanguage();
+        String caseFileName = CorpusLanguage.localizedCaseFile(inputFileName(), language);
+        List<ScenarioScanner.Scenario> discovered = ScenarioScanner.discoverOptional(extensionFolder(), caseFileName);
+        if (discovered.isEmpty()) {
+            String reason = "no " + language + " corpus case file found: expected suites/" + extensionFolder()
+                    + "/resources/<scenario>/" + caseFileName
+                    + "; add the language-specific case file or set A2AT_LANGUAGE=" + CorpusLanguage.DEFAULT_LANGUAGE;
+            return Stream.of(DynamicTest.dynamicTest("none", () -> {
+                throw new TestAbortedException(reason);
+            }));
+        }
+        List<ScenarioScanner.Scenario> scenarios =
+                ScenarioScanner.filterScenarios(discovered, System.getProperty("corpus.scenario"));
+
         ApiRegistry registry;
         if ("negotiation".equals(runtimeKind())) {
             SdkRuntimeAssembler.NegotiationRuntime rt = negotiationRuntime();
             registry = SdkRuntimeAssembler.buildNegotiationRegistry(rt);
+        } else if ("notification".equals(runtimeKind())) {
+            SdkRuntimeAssembler.NotificationRuntime rt = notificationRuntime();
+            registry = SdkRuntimeAssembler.buildNotificationRegistry(rt);
         } else {
             SdkRuntimeAssembler.Runtime rt = taskRuntime();
             registry = SdkRuntimeAssembler.buildTaskRegistry(rt);
         }
         WorkflowEngine engine = new WorkflowEngine(registry, registryRecorder());
 
-        List<ScenarioScanner.Scenario> scenarios = ScenarioScanner.filterScenarios(
-                ScenarioScanner.discover(extensionFolder(), inputFileName()),
-                System.getProperty("corpus.scenario"));
         String caseFilter = System.getProperty("case.filter");
 
         List<DynamicTest> tests = new ArrayList<>();
         for (ScenarioScanner.Scenario scenario : scenarios) {
             List<InputCase> cases =
-                    new CaseFileLoader().load(scenario.inputFile(inputFileName()), registry.apiNames());
+                    new CaseFileLoader().load(scenario.inputFile(caseFileName), registry.apiNames());
             scenarioDirs.put(scenario.name(), scenario.sourceDir());
             for (InputCase inputCase : cases) {
                 if (!ScenarioScanner.matchesCaseFilter(caseFilter, inputCase.id())) {
@@ -128,12 +175,20 @@ public abstract class CorpusWorkFlowSuite {
 
     @AfterAll
     void writeTranscripts() {
+        if (scenarioDirs.isEmpty()) {
+            // No case file exists for the configured language; the collection-time abort already reported the reason.
+            return;
+        }
+        String language = CorpusEnvConfig.resolveLanguage();
+        String runFlowType = CorpusLanguage.DEFAULT_LANGUAGE.equals(language)
+                ? flowType()
+                : flowType() + "_" + language;
         for (Map.Entry<String, List<WorkflowEngine.CaseResult>> entry : groupByScenario(results).entrySet()) {
             Path resultFile = TranscriptWriter.writeScenarioOutput(
-                    flowType(), entry.getKey(), scenarioDirs.get(entry.getKey()), entry.getValue());
+                    runFlowType, entry.getKey(), scenarioDirs.get(entry.getKey()), entry.getValue());
             System.out.println("Output: " + resultFile);
         }
-        Path summaryFile = ResultAggregator.writeSummary(flowType(), results);
+        Path summaryFile = ResultAggregator.writeSummary(runFlowType, results);
         System.out.println("Summary: " + summaryFile);
     }
 
@@ -151,9 +206,19 @@ public abstract class CorpusWorkFlowSuite {
         return negotiationRuntimeSingleton;
     }
 
+    private static synchronized SdkRuntimeAssembler.NotificationRuntime notificationRuntime() {
+        if (notificationRuntimeSingleton == null) {
+            notificationRuntimeSingleton = SdkRuntimeAssembler.notificationRuntime();
+        }
+        return notificationRuntimeSingleton;
+    }
+
     private RecordingMeteredLlmClient registryRecorder() {
         if ("negotiation".equals(runtimeKind())) {
             return negotiationRuntime().recorder();
+        }
+        if ("notification".equals(runtimeKind())) {
+            return notificationRuntime().recorder();
         }
         return taskRuntime().recorder();
     }
@@ -187,5 +252,13 @@ public abstract class CorpusWorkFlowSuite {
                 API_VALIDATE_NEGOTIATION_ACCEPT,
                 API_VALIDATE_NEGOTIATION_REJECT,
                 API_VALIDATE_NEGOTIATION_ABORT);
+    }
+
+    /** Notification-T phase-1 API names, used for load-time membership checks without touching the LLM runtime. */
+    public static Set<String> notificationApiNames() {
+        return Set.of(
+                API_GENERATE_NOTIFICATION_FROM_TEXT,
+                API_GENERATE_NOTIFICATION_FROM_DATA,
+                API_VALIDATE_NOTIFICATION);
     }
 }

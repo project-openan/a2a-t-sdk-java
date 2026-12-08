@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.server;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -11,13 +30,17 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import net.openan.a2at.sdk.core.model.NegotiationContext;
+import net.openan.a2at.sdk.core.model.NegotiationPerformative;
+import net.openan.a2at.sdk.core.model.StandardTemplates;
 import net.openan.a2at.sdk.core.telemetry.TelemetryHook;
 import net.openan.a2at.sdk.core.telemetry.TelemetryOperation;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.llm.LLMClientConfig;
 import net.openan.a2at.sdk.llm.LLMClientFactory;
 import net.openan.a2at.sdk.llm.LLMResponse;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationStatus;
+import net.openan.a2at.sdk.negotiation.content.NegotiationAbortContent;
+import net.openan.a2at.sdk.negotiation.content.NegotiationAbortData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -114,7 +137,6 @@ class A2ATServerObservabilityTest {
                 A2AT_LLM_MODEL=example-model
                 A2AT_LLM_BASE_URL=https://llm.example.test/v1
                 A2AT_LLM_API_KEY=test-key
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
                 A2AT_PROMPT_COMPLIANCE_ENABLED=false
                 """
                 .formatted(MOCK_PROVIDER));
@@ -125,42 +147,47 @@ class A2ATServerObservabilityTest {
     void llmFreePathIsWrappedAsSdkOperation() throws IOException {
         RecordingHook hook = new RecordingHook();
         A2ATServer server = newServer(hook);
-        server.getPrompts();
-        assertTrue(hook.started.contains("server.getPrompts"));
-        assertTrue(hook.succeeded.contains("server.getPrompts"));
+        generateAbortFromData(server);
+        assertTrue(hook.started.contains("server.generateNegotiationAbortPromptFromData"));
+        assertTrue(hook.succeeded.contains("server.generateNegotiationAbortPromptFromData"));
     }
 
     @Test
     void runtimeFailureMarksErrorAndPropagates() throws IOException {
         RecordingHook hook = new RecordingHook();
         A2ATServer server = newServer(hook);
-        assertThrows(NullPointerException.class, () -> server.getPrompt(null));
-        assertTrue(hook.started.contains("server.getPrompt"));
-        assertTrue(hook.started.contains("FAILED:server.getPrompt"));
+        assertThrows(
+                NullPointerException.class,
+                () -> server.generateNegotiationAbortPromptFromText(null, null, null));
+        assertTrue(hook.started.contains("server.generateNegotiationAbortPromptFromText"));
+        assertTrue(hook.started.contains("FAILED:server.generateNegotiationAbortPromptFromText"));
     }
 
     @Test
     void throwingHookDoesNotBreakBusinessFlow() throws IOException {
         A2ATServer startFailure = newServer(new ThrowingHook(true));
-        assertDoesNotThrow(startFailure::getPrompts);
+        assertDoesNotThrow(() -> generateAbortFromData(startFailure));
 
         A2ATServer markErrorFailure = newServer(new ThrowingHook(false));
-        NullPointerException error =
-                assertThrows(NullPointerException.class, () -> markErrorFailure.getPrompt(null));
+        NullPointerException error = assertThrows(
+                NullPointerException.class,
+                () -> markErrorFailure.generateNegotiationAbortPromptFromText(null, null, null));
         assertEquals("templateUri", error.getMessage());
     }
 
     @Test
     void legacyConstructorAndFacadeCallsComplete() throws IOException {
         A2ATServer server = new A2ATServer(writeEnv(true));
-        assertDoesNotThrow(server::getPrompts);
-        assertDoesNotThrow(server::getPrompts);
+        assertDoesNotThrow(() -> generateAbortFromData(server));
+        assertDoesNotThrow(() -> generateAbortFromData(server));
     }
 
-    @Test
-    void terminalOutcomeMapping() {
-        assertEquals("accept", A2ATServer.terminalOutcome(NegotiationStatus.AGREED));
-        assertEquals("reject", A2ATServer.terminalOutcome(NegotiationStatus.REJECTED));
-        assertEquals(null, A2ATServer.terminalOutcome(NegotiationStatus.IN_PROGRESS));
+    private static void generateAbortFromData(A2ATServer server) {
+        server.generateNegotiationAbortPromptFromData(
+                new NegotiationAbortData(
+                        new NegotiationContext(
+                                "3dbc13b5-bd57-4c2b-b503-24e381b6c8d3", 1, 5, NegotiationPerformative.ABORT),
+                        new NegotiationAbortContent("Done.")),
+                StandardTemplates.NEGOTIATION_ABORT_URI);
     }
 }

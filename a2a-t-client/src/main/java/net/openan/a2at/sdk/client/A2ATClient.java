@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.client;
 
 import java.nio.file.Path;
@@ -20,10 +39,6 @@ import net.openan.a2at.sdk.negotiation.content.NegotiationAbortData;
 import net.openan.a2at.sdk.negotiation.content.NegotiationEndingData;
 import net.openan.a2at.sdk.negotiation.content.NegotiationProposeData;
 import net.openan.a2at.sdk.negotiation.generation.NegotiationContentService;
-import net.openan.a2at.sdk.negotiation.runtime.RoleBoundNegotiationOrchestrator;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationContext;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationStatus;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationType;
 import net.openan.a2at.sdk.prompt.resources.catalog.TemplateQueryService;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -31,8 +46,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * High-level client facade for prompt generation and negotiation APIs. The caller provides the {@code .env} file path
- * explicitly, typically after copying the repository {@code env.example}.
+ * High-level client facade for prompt generation and negotiation APIs. Configuration is read from an optional `.env`
+ * file and same-named OS environment variables when no path is supplied, or from an explicit `.env` file overlaid on
+ * the environment.
  *
  * @since 2026-06
  */
@@ -42,8 +58,6 @@ public final class A2ATClient {
 
     private final ClientPromptGenerationOrchestrator promptGenerationOrchestrator;
 
-    private final RoleBoundNegotiationOrchestrator negotiationOrchestrator;
-
     private final NegotiationContentService negotiationContentService;
 
     private final TemplateQueryService templateQueryService;
@@ -51,7 +65,26 @@ public final class A2ATClient {
     private final TelemetryHook hook;
 
     /**
-     * Creates a client facade from one user-supplied {@code .env} path without telemetry observation.
+     * Creates a client facade from the optional default `.env` file and OS environment variables without telemetry
+     * observation. A missing default file is allowed.
+     */
+    public A2ATClient() {
+        this(null, null);
+    }
+
+    /**
+     * Creates a client facade from the optional default `.env` file and OS environment variables with telemetry
+     * observation. A missing default file is allowed.
+     *
+     * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
+     */
+    public A2ATClient(@Nullable TelemetryHook hook) {
+        this(null, hook);
+    }
+
+    /**
+     * Creates a client facade from one user-supplied {@code .env} path and OS environment variables without telemetry
+     * observation. File values take precedence and the explicit file must exist.
      *
      * @param envPath user-supplied {@code .env} file path
      */
@@ -60,21 +93,23 @@ public final class A2ATClient {
     }
 
     /**
-     * Creates a client facade from one user-supplied {@code .env} path with an optional telemetry hook observing every
-     * facade operation.
+     * Creates a client facade from one user-supplied {@code .env} path and OS environment variables with an optional
+     * telemetry hook observing every facade operation. File values, including explicit empty values, take precedence.
      *
-     * @param envPath user-supplied {@code .env} file path
+     * @param envPath user-supplied {@code .env} file path, or {@code null} to use the optional default `.env`
      * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
      */
-    public A2ATClient(Path envPath, @Nullable TelemetryHook hook) {
-        Path resolvedEnvPath = envPath.toAbsolutePath().normalize();
-        A2ATConfig config =
-                A2ATConfig.resolvePromptResourceLocalRootDir(A2ATConfig.load(resolvedEnvPath), resolvedEnvPath);
+    public A2ATClient(@Nullable Path envPath, @Nullable TelemetryHook hook) {
+        boolean useDefaultPath = envPath == null;
+        Path resolvedEnvPath = useDefaultPath
+                ? A2ATConfig.defaultEnvPath()
+                : Objects.requireNonNull(envPath, "envPath").toAbsolutePath().normalize();
+        A2ATConfig loadedConfig = useDefaultPath ? A2ATConfig.load() : A2ATConfig.load(resolvedEnvPath);
+        A2ATConfig config = A2ATConfig.resolvePromptResourceLocalRootDir(loadedConfig, resolvedEnvPath);
         DefaultA2ATClientBuilder builder =
                 DefaultA2ATClientBuilder.builder().envPath(resolvedEnvPath).config(config);
         this.hook = hook == null ? TelemetryHook.NO_OP : hook;
         this.promptGenerationOrchestrator = builder.buildPromptGenerationOrchestrator();
-        this.negotiationOrchestrator = builder.buildNegotiationOrchestrator();
         this.negotiationContentService =
                 new NegotiationContentService(builder.buildNegotiationGenerationOrchestrator());
         this.templateQueryService = builder.buildTemplateQueryService();
@@ -105,24 +140,6 @@ public final class A2ATClient {
                 }
                 throw error;
             }
-        }
-    }
-
-    static @Nullable String terminalOutcome(NegotiationStatus status) {
-        if (status == NegotiationStatus.AGREED) {
-            return "accept";
-        }
-        return status == NegotiationStatus.REJECTED ? "reject" : null;
-    }
-
-    private void reportNegotiationRounds(NegotiationContext context, NegotiationStatus status) {
-        try {
-            String outcome = terminalOutcome(status);
-            if (outcome != null) {
-                hook.reportNegotiationRounds(context.negotiationId(), outcome, context.round());
-            }
-        } catch (RuntimeException error) {
-            LOGGER.warn("a2at: negotiation metric report failed", error);
         }
     }
 
@@ -287,46 +304,6 @@ public final class A2ATClient {
             TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
             return promptGenerationOrchestrator.generateNotificationPromptFromDataWithSchema(
                     data, schema, parsedTemplateUri);
-        });
-    }
-
-    /**
-     * Starts a new negotiation payload for the requested negotiation type.
-     *
-     * @param type negotiation type to initiate
-     * @param contentText human-readable negotiation message
-     * @param facts structured facts attached to the payload
-     * @return transport payload representing the initial negotiation turn
-     */
-    public Map<String, Object> startNegotiation(NegotiationType type, String contentText, Map<String, Object> facts) {
-        return observed("startNegotiation", () -> negotiationOrchestrator.startNegotiation(type, contentText, facts));
-    }
-
-    /**
-     * Processes a received negotiation message using its transport context payload.
-     *
-     * @param message received negotiation message
-     * @param context transport context payload associated with the message
-     * @return normalized payload describing the receive result
-     */
-    public Map<String, Object> receiveNegotiation(String message, Map<String, Object> context) {
-        return observed("receiveNegotiation", () -> negotiationOrchestrator.receiveNegotiation(message, context));
-    }
-
-    /**
-     * Continues an existing negotiation with a locally stored context snapshot.
-     *
-     * @param context current negotiation context
-     * @param status next status to emit
-     * @param contentText continuation message content
-     * @return transport payload representing the next negotiation turn
-     */
-    public Map<String, Object> continueNegotiation(
-            NegotiationContext context, NegotiationStatus status, String contentText) {
-        return observed("continueNegotiation", () -> {
-            Map<String, Object> result = negotiationOrchestrator.continueNegotiation(context, status, contentText);
-            reportNegotiationRounds(context, status);
-            return result;
         });
     }
 
@@ -575,10 +552,13 @@ public final class A2ATClient {
      * templates of extensions added later are included automatically. Templates that exist nowhere for the language are
      * skipped and an empty list is returned when no template can be loaded at all.
      *
+     * <p>This is an SDK-internal query and not part of the public API; it carries no cross-version compatibility
+     * guarantee.
+     *
      * @return loadable templates of the configured language across all extensions, sorted by template URI; empty when
      *     none can be loaded
      */
-    public List<PromptTemplate> getPrompts() {
+    private List<PromptTemplate> getPrompts() {
         return observed("getPrompts", () -> templateQueryService.getPrompts());
     }
 
@@ -588,13 +568,16 @@ public final class A2ATClient {
      * <p>This query never throws for a well-formed template URI: a missing template yields an empty result together
      * with a warning log instead of a failure.
      *
+     * <p>This is an SDK-internal query and not part of the public API; it carries no cross-version compatibility
+     * guarantee.
+     *
      * @param templateUri template URI string such as {@code Negotiation-T/target-negotiation/propose/v1} or
      *     {@code Task-T/network-layer/ran-energy-saving/v1}
      * @return the addressed template, or an empty optional when no template exists for it in the configured language
      * @throws NullPointerException if the template URI is null
      * @throws IllegalArgumentException if the template URI is blank or malformed
      */
-    public Optional<PromptTemplate> getPrompt(@NonNull String templateUri) {
+    private Optional<PromptTemplate> getPrompt(@NonNull String templateUri) {
         return observed("getPrompt", () -> {
             TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
             return templateQueryService.getPrompt(parsedTemplateUri);

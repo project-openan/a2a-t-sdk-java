@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sample.subscribe_incident.client.flow;
 
 import java.util.ArrayList;
@@ -25,8 +44,8 @@ import org.a2aproject.sdk.client.ClientEvent;
  * @since 2026-05
  */
 public final class ClientSampleFlow {
-    static final String NOTIFICATION_T_EXTENSION_URI_NL =
-            "https://projects.tmforum.org/a2aproject/telecommunication/extensions/Notification-T/NL/v1";
+    static final String NOTIFICATION_T_EXTENSION_URI =
+            "https://projects.tmforum.org/a2aproject/telecommunication/extensions/Notification-T/v1";
 
     static final String NATURAL_LANGUAGE_PROMPT_INPUT_ZH =
             "请生成一个Incident事件订阅任务：通知主题为Incident，订阅条件为订阅级别为critical的ETH-LOS的故障，上报通知数据格式为DataPart";
@@ -99,7 +118,7 @@ public final class ClientSampleFlow {
         String promptText = requirePromptText(promptResult);
 
         BuiltA2AJavaRequest builtRequest = A2AJavaRequestBuilder.buildStreamRequest(
-                promptText, NOTIFICATION_T_EXTENSION_URI_NL, buildRequestMetadata(scenarioPayload));
+                promptText, NOTIFICATION_T_EXTENSION_URI, buildRequestMetadata(scenarioPayload));
         emit(logSink, SampleLoggingFormatter.formatPayloadLog("client", "a2a-request-body", builtRequest.request()));
         emit(
                 logSink,

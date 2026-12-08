@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.corpus.engine.discover;
 
 import java.io.File;
@@ -35,7 +54,13 @@ public final class ScenarioScanner {
 
     private ScenarioScanner() {}
 
-    public static List<Scenario> discover(String extensionFolder, String flowFileName) {
+    /**
+     * Lists matching scenarios, returning an empty list when the case file exists nowhere.
+     *
+     * <p>The optional variant serves the language-specific case selection: a language without any committed case file
+     * is a visible skip, not a collection failure.
+     */
+    public static List<Scenario> discoverOptional(String extensionFolder, String flowFileName) {
         List<Scenario> scenarios = new ArrayList<>();
         Path sourceTree = Path.of(
                         System.getProperty("user.dir", "."),
@@ -59,7 +84,28 @@ public final class ScenarioScanner {
             collectFromClasspath(extensionFolder, scenarios, flowFileName);
         }
         scenarios.sort(Comparator.comparing(Scenario::name));
+        return scenarios;
+    }
+
+    /** Lists every scenario under the extension's {@code resources/} folder carrying the requested case file. */
+    public static List<Scenario> discover(String extensionFolder, String flowFileName) {
+        List<Scenario> scenarios = discoverOptional(extensionFolder, flowFileName);
         if (scenarios.isEmpty()) {
+            Path sourceTree = Path.of(
+                            System.getProperty("user.dir", "."),
+                            "src",
+                            "test",
+                            "java",
+                            "net",
+                            "openan",
+                            "a2at",
+                            "sdk",
+                            "corpus",
+                            "suites",
+                            extensionFolder,
+                            "resources")
+                    .toAbsolutePath()
+                    .normalize();
             throw new IllegalStateException(
                     "No corpus scenario directories found: expected " + extensionFolder + "/resources/<scenario>/" + flowFileName
                             + " (neither the source tree " + sourceTree + " nor the test classpath matches)");

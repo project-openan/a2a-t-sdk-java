@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.client.prompt.assembly;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,7 +61,8 @@ class DefaultA2ATClientBuilderTest {
         config = new A2ATConfig(
                 new net.openan.a2at.sdk.core.model.PromptRuntimeConfig(
                         config.prompt().language(), config.prompt().sourceType(), resolvedRoot),
-                config.llm(), config.inputLimits(), config.negotiation(), config.promptCompliance());
+                config.llm(),
+                config.inputLimits());
 
         DefaultA2ATClientBuilder builder =
                 DefaultA2ATClientBuilder.builder().config(config).envPath(envFile);
@@ -69,7 +89,8 @@ class DefaultA2ATClientBuilderTest {
         config = new A2ATConfig(
                 new net.openan.a2at.sdk.core.model.PromptRuntimeConfig(
                         config.prompt().language(), config.prompt().sourceType(), resolvedRoot),
-                config.llm(), config.inputLimits(), config.negotiation(), config.promptCompliance());
+                config.llm(),
+                config.inputLimits());
 
         DefaultA2ATClientBuilder builder =
                 DefaultA2ATClientBuilder.builder().config(config).envPath(envFile);
@@ -107,7 +128,6 @@ class DefaultA2ATClientBuilderTest {
                 A2AT_LLM_MODEL=example-model
                 A2AT_LLM_BASE_URL=https://llm.example.test/v1
                 A2AT_LLM_API_KEY=test-key
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
                 """
                         .formatted(provider));
         return envFile;
@@ -155,7 +175,6 @@ class DefaultA2ATClientBuilderTest {
                 A2AT_LLM_MODEL=example-model
                 A2AT_LLM_BASE_URL=https://llm.example.test/v1
                 A2AT_LLM_API_KEY=test-key
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
                 """
                         .formatted(provider));
         return envFile;
@@ -170,13 +189,25 @@ class DefaultA2ATClientBuilderTest {
             CLIENT_INSTANCE_COUNT.incrementAndGet();
         }
 
+        private static Object slotNames(Map<String, Object> jsonSchema) {
+            if (jsonSchema.get("slotNames") instanceof List<?> names) {
+                return names;
+            }
+            if (jsonSchema.get("properties") instanceof Map<?, ?> properties
+                    && properties.get("slots") instanceof Map<?, ?> slots
+                    && slots.get("properties") instanceof Map<?, ?> slotProperties) {
+                return slotProperties.keySet().stream().map(String::valueOf).toList();
+            }
+            return null;
+        }
+
         @Override
         public LLMResponse structured(
                 List<Map<String, String>> messages,
                 Map<String, Object> jsonSchema,
                 Double temperature,
                 Integer maxTokens) {
-            Object slotNames = jsonSchema.get("slotNames");
+            Object slotNames = slotNames(jsonSchema);
             StringBuilder slots = new StringBuilder("{");
             if (slotNames instanceof List<?> names) {
                 for (int i = 0; i < names.size(); i++) {

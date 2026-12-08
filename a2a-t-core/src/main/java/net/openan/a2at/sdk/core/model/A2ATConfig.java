@@ -1,36 +1,85 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.core.model;
 
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import net.openan.a2at.sdk.core.exception.ConfigFileNotFoundException;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 /**
- * Unified SDK configuration entry point loaded from one caller-supplied `.env` file. Users are expected to copy the
- * repository `env.example` into their own application and pass that file path in.
+ * Unified SDK configuration entry point. Configuration comes from a `.env` file and same-named OS environment
+ * variables, with file values taking precedence. The no-argument loader uses an optional `.env` in the process working
+ * directory; an explicitly supplied file must exist.
  *
  * @since 2026-06
  */
-public record A2ATConfig(
-        PromptRuntimeConfig prompt,
-        LlmConfig llm,
-        InputLimitConfig inputLimits,
-        NegotiationConfig negotiation,
-        PromptComplianceConfig promptCompliance) {
+public record A2ATConfig(PromptRuntimeConfig prompt, LlmConfig llm, InputLimitConfig inputLimits) {
 
     /**
-     * Loads one unified SDK config from one `.env` file path.
+     * Returns the default `.env` path in the process working directory.
      *
-     * @param envPath caller-supplied `.env` file path
+     * @return absolute normalized default configuration path
+     */
+    public static @NonNull Path defaultEnvPath() {
+        return Path.of(".env").toAbsolutePath().normalize();
+    }
+
+    /**
+     * Loads unified SDK configuration from OS environment variables and the optional default `.env` file.
+     *
+     * @return unified SDK config
+     */
+    public static @NonNull A2ATConfig load() {
+        return load(null, defaultEnvPath(), System.getenv());
+    }
+
+    /**
+     * Loads unified SDK configuration from OS environment variables and one explicit `.env` file. File values,
+     * including explicit empty values, override same-named environment variables.
+     *
+     * @param envPath caller-supplied `.env` file path; the file must exist
      * @return unified SDK config
      */
     public static @NonNull A2ATConfig load(@NonNull Path envPath) {
-        Map<String, String> values = DotEnvConfigSource.load(envPath);
+        Objects.requireNonNull(envPath, "envPath");
+        return load(envPath, null, System.getenv());
+    }
+
+    static @NonNull A2ATConfig load(
+            @Nullable Path envPath, @Nullable Path defaultPath, @NonNull Map<String, String> environment) {
+        Objects.requireNonNull(environment, "environment");
+        Path resolvedPath = envPath != null ? envPath : defaultPath != null ? defaultPath : defaultEnvPath();
+        Map<String, String> values = new LinkedHashMap<>(environment);
+        try {
+            values.putAll(DotEnvConfigSource.load(resolvedPath, environment));
+        } catch (ConfigFileNotFoundException exception) {
+            if (envPath != null) {
+                throw exception;
+            }
+        }
         return new A2ATConfig(
-                PromptRuntimeConfig.fromMap(values),
-                LlmConfig.fromMap(values),
-                InputLimitConfig.fromMap(values),
-                NegotiationConfig.fromMap(values),
-                PromptComplianceConfig.fromMap(values));
+                PromptRuntimeConfig.fromMap(values), LlmConfig.fromMap(values), InputLimitConfig.fromMap(values));
     }
 
     /**
@@ -61,9 +110,7 @@ public record A2ATConfig(
                 new PromptRuntimeConfig(
                         config.prompt().language(), config.prompt().sourceType(), resolvedLocalRootPath.toString()),
                 config.llm(),
-                config.inputLimits(),
-                config.negotiation(),
-                config.promptCompliance());
+                config.inputLimits());
     }
 
     private static Path envBaseDir(Path envPath) {

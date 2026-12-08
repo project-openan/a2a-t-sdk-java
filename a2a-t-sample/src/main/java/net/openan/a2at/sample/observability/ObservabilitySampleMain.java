@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sample.observability;
 
 import java.io.IOException;
@@ -7,10 +26,18 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import net.openan.a2at.sdk.client.A2ATClient;
+import net.openan.a2at.sdk.core.model.NegotiationContext;
+import net.openan.a2at.sdk.core.model.NegotiationPerformative;
+import net.openan.a2at.sdk.core.model.StandardTemplates;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.llm.LLMClientConfig;
 import net.openan.a2at.sdk.llm.LLMClientFactory;
 import net.openan.a2at.sdk.llm.LLMResponse;
+import net.openan.a2at.sdk.negotiation.content.InformationProposeContent;
+import net.openan.a2at.sdk.negotiation.content.NegotiationAbortContent;
+import net.openan.a2at.sdk.negotiation.content.NegotiationAbortData;
+import net.openan.a2at.sdk.negotiation.content.NegotiationItem;
+import net.openan.a2at.sdk.negotiation.content.NegotiationProposeData;
 import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
 import net.openan.a2at.sdk.observability.A2ATSpan;
 import net.openan.a2at.sdk.observability.NegotiationMetrics;
@@ -25,7 +52,6 @@ public final class ObservabilitySampleMain {
 
     private static final String SAMPLE_ENV = """
             A2AT_LANGUAGE=zh-CN
-            A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
             A2AT_LLM_PROVIDER=%s
             A2AT_LLM_MODEL=sample-model
             A2AT_LLM_BASE_URL=http://localhost:9/v1
@@ -52,12 +78,18 @@ public final class ObservabilitySampleMain {
             Path envPath = Files.createTempFile("a2at-observability-sample", ".env");
             Files.writeString(envPath, SAMPLE_ENV.formatted(SAMPLE_LLM_PROVIDER));
             A2ATClient client = new A2ATClient(envPath, new SdkOperationSpans());
-            client.getPrompts();
-            try {
-                client.getPrompt("Task-T/network-layer/private-line-complaint/v1");
-            } catch (RuntimeException ignored) {
-                // tolerated: the template URI may resolve to an empty Optional
-            }
+            client.generateNegotiationProposePromptFromData(
+                    new NegotiationProposeData(
+                            new NegotiationContext(
+                                    "3dbc13b5-bd57-4c2b-b503-24e381b6c8d3", 1, 5, NegotiationPerformative.PROPOSE),
+                            new InformationProposeContent(List.of(new NegotiationItem("节能区域", "松山湖")), null)),
+                    StandardTemplates.INFORMATION_NEGOTIATION_PROPOSE_URI);
+            client.generateNegotiationAbortPromptFromData(
+                    new NegotiationAbortData(
+                            new NegotiationContext(
+                                    "3dbc13b5-bd57-4c2b-b503-24e381b6c8d3", 1, 5, NegotiationPerformative.ABORT),
+                            new NegotiationAbortContent("Sample workflow finished.")),
+                    StandardTemplates.NEGOTIATION_ABORT_URI);
 
             try (A2ATSpan rounds = new A2ATSpan("sample.negotiation-rounds").open()) {
                 NegotiationMetrics.reportRounds("sample-negotiation", "accept", 3);

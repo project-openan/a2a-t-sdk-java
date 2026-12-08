@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.core.model;
 
 import java.util.List;
@@ -55,6 +74,27 @@ public final class StandardTemplates {
 
     /** Raw template URI of {@link #PRIVATE_LINE_COMPLAINT}: {@code Task-T/network-layer/private-line-complaint/v1}. */
     public static final String PRIVATE_LINE_COMPLAINT_URI = PRIVATE_LINE_COMPLAINT.uri();
+
+    /** Task-T template for the ran-intelligent-backup-battery-endurance scenario. */
+    public static final TemplateUri RAN_INTELLIGENT_BACKUP_BATTERY_ENDURANCE =
+            TemplateUri.of(TASK_EXTENSION_NAME, NETWORK_LAYER_SEGMENT, "ran-intelligent-backup-battery-endurance");
+
+    /**
+     * Raw template URI of {@link #RAN_INTELLIGENT_BACKUP_BATTERY_ENDURANCE}:
+     * {@code Task-T/network-layer/ran-intelligent-backup-battery-endurance/v1}.
+     */
+    public static final String RAN_INTELLIGENT_BACKUP_BATTERY_ENDURANCE_URI =
+            RAN_INTELLIGENT_BACKUP_BATTERY_ENDURANCE.uri();
+
+    /** Task-T template for the ipran-service-assurance scenario. */
+    public static final TemplateUri IPRAN_SERVICE_ASSURANCE =
+            TemplateUri.of(TASK_EXTENSION_NAME, NETWORK_LAYER_SEGMENT, "ipran-service-assurance");
+
+    /**
+     * Raw template URI of {@link #IPRAN_SERVICE_ASSURANCE}:
+     * {@code Task-T/network-layer/ipran-service-assurance/v1}.
+     */
+    public static final String IPRAN_SERVICE_ASSURANCE_URI = IPRAN_SERVICE_ASSURANCE.uri();
 
     /** Notification-T template for the subscribe-incident scenario. */
     public static final TemplateUri SUBSCRIBE_INCIDENT =
@@ -147,10 +187,15 @@ public final class StandardTemplates {
     public static final String NEGOTIATION_ABORT_URI = NEGOTIATION_ABORT.uri();
 
     /** All built-in Task-T templates. */
-    public static final List<TemplateUri> TASK = List.of(ENERGY_SAVING, PRIVATE_LINE_COMPLAINT);
+    public static final List<TemplateUri> TASK = List.of(
+            ENERGY_SAVING, PRIVATE_LINE_COMPLAINT, RAN_INTELLIGENT_BACKUP_BATTERY_ENDURANCE, IPRAN_SERVICE_ASSURANCE);
 
     /** Raw template URIs of all built-in Task-T templates. */
-    public static final List<String> TASK_URIS = List.of(ENERGY_SAVING_URI, PRIVATE_LINE_COMPLAINT_URI);
+    public static final List<String> TASK_URIS = List.of(
+            ENERGY_SAVING_URI,
+            PRIVATE_LINE_COMPLAINT_URI,
+            RAN_INTELLIGENT_BACKUP_BATTERY_ENDURANCE_URI,
+            IPRAN_SERVICE_ASSURANCE_URI);
 
     /** All built-in Notification-T templates. */
     public static final List<TemplateUri> NOTIFICATION = List.of(SUBSCRIBE_INCIDENT, SERVICE_RECOVERY);

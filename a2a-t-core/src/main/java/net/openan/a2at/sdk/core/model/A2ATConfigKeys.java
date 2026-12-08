@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.core.model;
 
 import lombok.AccessLevel;
@@ -72,16 +91,17 @@ public final class A2ATConfigKeys {
         /** Maximum number of tracked sessions per provider. */
         public static final String SESSION_MAX_PER_PROVIDER = "A2AT_LLM_SESSION_MAX_PER_PROVIDER";
 
+        /** Extra attempts after a transport timeout for one structured LLM call (range 0-5, default 0). */
+        public static final String TIMEOUT_RETRIES = "A2AT_LLM_TIMEOUT_RETRIES";
+
+        /** Provider-specific JSON fields merged into the OpenAI-compatible request body. */
+        public static final String EXTRA_BODY = "A2AT_LLM_EXTRA_BODY";
+
+        /** Structured response format: json_schema (default) or json_object. */
+        public static final String RESPONSE_FORMAT = "A2AT_LLM_RESPONSE_FORMAT";
+
         /** Maximum number of attempts for retryable LLM steps (range 1-10, default 3). */
         public static final String MAX_ATTEMPTS = "A2AT_LLM_MAX_ATTEMPTS";
-    }
-
-    /** Negotiation runtime configuration keys. */
-    @NoArgsConstructor(access = AccessLevel.PRIVATE)
-    public static final class Negotiation {
-
-        /** Selects the negotiation state store implementation (e.g., in_memory). */
-        public static final String STATE_STORE_TYPE = "A2AT_NEGOTIATION_STATE_STORE_TYPE";
     }
 
     /** Input limit configuration keys. */
@@ -90,13 +110,5 @@ public final class A2ATConfigKeys {
 
         /** Maximum length in characters accepted for free-text inputs before they reach an LLM step. */
         public static final String MAX_TEXT_CHARS = "A2AT_INPUT_TEXT_MAX_CHARS";
-    }
-
-    /** Prompt compliance configuration keys. */
-    @NoArgsConstructor(access = AccessLevel.PRIVATE)
-    public static final class PromptCompliance {
-
-        /** Enables or disables prompt compliance checks. */
-        public static final String ENABLED = "A2AT_PROMPT_COMPLIANCE_ENABLED";
     }
 }

@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.core.model;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -5,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import net.openan.a2at.sdk.core.exception.ConfigFileNotFoundException;
 import org.junit.jupiter.api.Test;
 
@@ -27,9 +47,8 @@ class A2ATConfigTest {
      * Verifies that {@link A2ATConfig#load(Path)} correctly builds a unified configuration from a complete .env file
      * with all keys specified.
      *
-     * <p>Scenario: A .env file contains all configuration keys for prompt, LLM, and negotiation. Expected result: All
-     * configuration values are correctly parsed and accessible via {@link A2ATConfig#prompt()},
-     * {@link A2ATConfig#llm()}, and {@link A2ATConfig#negotiation()}.
+     * <p>Scenario: A .env file contains all configuration keys for prompt and LLM. Expected result: All configuration
+     * values are correctly parsed and accessible via {@link A2ATConfig#prompt()} and {@link A2ATConfig#llm()}.
      *
      * @throws IOException if temp directory creation fails
      */
@@ -55,7 +74,6 @@ class A2ATConfigTest {
                 A2AT_LLM_TIMEOUT_SECONDS=15
                 A2AT_LLM_SESSION_MAX_TOTAL=300
                 A2AT_LLM_SESSION_MAX_PER_PROVIDER=100
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
                 """);
 
         A2ATConfig config = A2ATConfig.load(envFile);
@@ -73,14 +91,13 @@ class A2ATConfigTest {
         assertEquals(15.0d, config.llm().timeoutSeconds());
         assertEquals(300, config.llm().sessionMaxTotal());
         assertEquals(100, config.llm().sessionMaxPerProvider());
-        assertEquals("in_memory", config.negotiation().stateStoreType());
     }
 
     /**
      * Verifies that {@link A2ATConfig#load(Path)} applies default values for missing configuration keys.
      *
-     * <p>Scenario: A .env file contains only minimal required keys (LLM provider and negotiation). Expected result:
-     * Default values are applied for prompt configuration (classpath source type, unset local root directory).
+     * <p>Scenario: A .env file contains only the minimal required keys (LLM provider). Expected result: Default values
+     * are applied for prompt configuration (classpath source type, unset local root directory).
      *
      * @throws IOException if temp directory creation fails
      */
@@ -88,14 +105,11 @@ class A2ATConfigTest {
     void should_useClasspathDefaults_When_promptKeysAreMissing() throws IOException {
         Path tempDir = Files.createTempDirectory("a2at-config-default");
         Path envFile = tempDir.resolve("client.env");
-        Files.writeString(
-                envFile,
-                """
+        Files.writeString(envFile, """
                 A2AT_LLM_PROVIDER=openai
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
                 """);
 
-        A2ATConfig config = A2ATConfig.load(envFile);
+        A2ATConfig config = A2ATConfig.load(envFile, null, Map.of());
 
         assertEquals("classpath", config.prompt().sourceType());
         assertNull(config.prompt().localRootDir());
@@ -113,6 +127,113 @@ class A2ATConfigTest {
         Path missing = Path.of("build", "missing", "a2at.env");
 
         assertThrows(ConfigFileNotFoundException.class, () -> A2ATConfig.load(missing));
+        assertThrows(
+                ConfigFileNotFoundException.class,
+                () -> A2ATConfig.load(
+                        missing,
+                        null,
+                        Map.of(
+                                "A2AT_LLM_PROVIDER", "openai",
+                                "A2AT_LLM_MODEL", "env-model",
+                                "A2AT_LLM_API_KEY", "sk-env")));
+    }
+
+    @Test
+    void should_mergeEnvironmentAndPreferFileValues_When_loadingExplicitConfig() throws IOException {
+        Path tempDir = Files.createTempDirectory("a2at-config-precedence");
+        Path envFile = tempDir.resolve("client.env");
+        Files.writeString(
+                envFile,
+                "A2AT_LANGUAGE=zh-CN\n"
+                        + "A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR=./prompts\n"
+                        + "A2AT_LLM_MODEL=file-model\n"
+                        + "A2AT_LLM_MAX_ATTEMPTS=\n");
+        Map<String, String> environment = Map.of(
+                "A2AT_LANGUAGE", "en-US",
+                "A2AT_INPUT_TEXT_MAX_CHARS", "321",
+                "A2AT_PROMPT_SOURCE_TYPE", "local_file",
+                "A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR", "/environment/prompts",
+                "A2AT_LLM_MODEL", "env-model",
+                "A2AT_LLM_API_KEY", "sk-env",
+                "A2AT_LLM_BASE_URL", "https://env.example.test/v1",
+                "A2AT_LLM_HISTORY_WINDOW", "8",
+                "A2AT_LLM_MAX_ATTEMPTS", "8");
+
+        A2ATConfig config = A2ATConfig.load(envFile, null, environment);
+
+        assertEquals("zh-CN", config.prompt().language());
+        assertEquals("local_file", config.prompt().sourceType());
+        assertEquals("./prompts", config.prompt().localRootDir());
+        assertEquals(321, config.inputLimits().maxTextChars());
+        assertEquals("file-model", config.llm().model());
+        assertEquals("sk-env", config.llm().apiKey());
+        assertEquals("https://env.example.test/v1", config.llm().baseUrl());
+        assertEquals(8, config.llm().historyWindow());
+        assertEquals(LlmConfig.DEFAULT_MAX_ATTEMPTS, config.llm().maxAttempts());
+
+        A2ATConfig resolved = A2ATConfig.resolvePromptResourceLocalRootDir(config, envFile);
+        assertEquals(
+                tempDir.resolve("prompts").toAbsolutePath().normalize().toString(),
+                resolved.prompt().localRootDir());
+    }
+
+    @Test
+    void should_notFallBackToEnvironment_When_fileContainsExplicitEmptyApiKey() throws IOException {
+        Path envFile = Files.createTempFile("a2at-config-empty-secret", ".env");
+        Files.writeString(envFile, "A2AT_LLM_API_KEY=\n");
+
+        A2ATConfig config = A2ATConfig.load(envFile, null, Map.of("A2AT_LLM_API_KEY", "sk-must-not-leak"));
+
+        assertEquals("", config.llm().apiKey());
+    }
+
+    @Test
+    void should_useEnvironmentOnly_When_defaultFileIsMissing() {
+        Path missing = Path.of("build", "missing", "default.env");
+        Map<String, String> environment = Map.of(
+                "A2AT_LANGUAGE", "zh-CN",
+                "A2AT_INPUT_TEXT_MAX_CHARS", "456",
+                "A2AT_PROMPT_SOURCE_TYPE", "local_file",
+                "A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR", "relative-prompts",
+                "A2AT_LLM_PROVIDER", "openai",
+                "A2AT_LLM_MODEL", "env-model",
+                "A2AT_LLM_API_KEY", "sk-env",
+                "A2AT_LLM_MAX_ATTEMPTS", "7");
+
+        A2ATConfig config = A2ATConfig.load(null, missing, environment);
+
+        assertEquals("zh-CN", config.prompt().language());
+        assertEquals(456, config.inputLimits().maxTextChars());
+        assertEquals("openai", config.llm().provider());
+        assertEquals("env-model", config.llm().model());
+        assertEquals("sk-env", config.llm().apiKey());
+        assertEquals(7, config.llm().maxAttempts());
+
+        A2ATConfig resolved = A2ATConfig.resolvePromptResourceLocalRootDir(config, Path.of(".env"));
+        assertEquals(
+                Path.of("")
+                        .toAbsolutePath()
+                        .normalize()
+                        .resolve("relative-prompts")
+                        .toString(),
+                resolved.prompt().localRootDir());
+    }
+
+    @Test
+    void should_reportInvalidEnvironmentValues_When_defaultFileIsMissing() {
+        Path missing = Path.of("build", "missing", "invalid-default.env");
+
+        A2ATConfig config = A2ATConfig.load(
+                null,
+                missing,
+                Map.of(
+                        "A2AT_LLM_PROVIDER", "openai",
+                        "A2AT_LLM_MODEL", "env-model",
+                        "A2AT_LLM_API_KEY", "sk-env",
+                        "A2AT_LLM_HISTORY_WINDOW", "not-an-integer"));
+
+        assertTrue(config.llm().parseErrors().stream()
+                .anyMatch(error -> error.contains(A2ATConfigKeys.Llm.HISTORY_WINDOW)));
     }
 
     /**
@@ -185,7 +306,8 @@ class A2ATConfigTest {
                 A2AT_LLM_PROVIDER=openai
                 """);
 
-        A2ATConfig resolved = A2ATConfig.resolvePromptResourceLocalRootDir(A2ATConfig.load(envFile), envFile);
+        A2ATConfig resolved =
+                A2ATConfig.resolvePromptResourceLocalRootDir(A2ATConfig.load(envFile, null, Map.of()), envFile);
 
         assertNull(resolved.prompt().localRootDir());
     }
@@ -211,9 +333,7 @@ class A2ATConfigTest {
                 new PromptRuntimeConfig(
                         loaded.prompt().language(), loaded.prompt().sourceType(), "   "),
                 loaded.llm(),
-                loaded.inputLimits(),
-                loaded.negotiation(),
-                loaded.promptCompliance());
+                loaded.inputLimits());
 
         A2ATConfig resolved = A2ATConfig.resolvePromptResourceLocalRootDir(config, envFile);
 
@@ -241,9 +361,7 @@ class A2ATConfigTest {
         A2ATConfig config = new A2ATConfig(
                 new PromptRuntimeConfig(loaded.prompt().language(), "local_file", "prompt_resources"),
                 loaded.llm(),
-                loaded.inputLimits(),
-                loaded.negotiation(),
-                loaded.promptCompliance());
+                loaded.inputLimits());
 
         A2ATConfig resolved = A2ATConfig.resolvePromptResourceLocalRootDir(config, Path.of(".env"));
 
@@ -255,6 +373,25 @@ class A2ATConfigTest {
                         .normalize()
                         .toString(),
                 resolved.prompt().localRootDir());
+    }
+
+    /**
+     * Verifies that the removed legacy negotiation state store configuration stays absent from the unified SDK
+     * configuration surface.
+     *
+     * <p>Scenario: Reflectively inspect {@link A2ATConfig}. Expected result: the record carries no {@code negotiation}
+     * component and no {@code A2AT_NEGOTIATION_STATE_STORE_TYPE} key constant remains.
+     */
+    @Test
+    void should_notExposeNegotiationStateStoreConfig_When_legacyStateMachineIsRemoved() {
+        assertTrue(
+                java.util.Arrays.stream(A2ATConfig.class.getRecordComponents())
+                        .noneMatch(component -> "negotiation".equals(component.getName())),
+                "the A2ATConfig record must not carry the removed negotiation state store component");
+        assertTrue(
+                java.util.Arrays.stream(A2ATConfigKeys.class.getDeclaredClasses())
+                        .noneMatch(nested -> "Negotiation".equals(nested.getSimpleName())),
+                "the A2ATConfigKeys.Negotiation constants holder must stay removed");
     }
 
     /**

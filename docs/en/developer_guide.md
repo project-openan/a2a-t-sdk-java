@@ -19,9 +19,10 @@ Main capabilities include:
 
 - **Client-side template message generation**: the client generates protocol messages conforming to the A2A-T format from natural-language or structured input.
 - **Server-side template message validation**: the server validates whether A2A-T protocol-format messages sent by the client match the scenario, template, and slot constraints.
-- **Multi-round negotiation management**: supports the `information`, `feasibility`, and `target` negotiation flows.
+- **Negotiation content API**: supports the `information`, `feasibility`, and `target` negotiation types plus `abort` termination messages, with template-driven negotiation message generation and validation; negotiation session state travels in the message metadata (`negotiationContext`) and the SDK itself is stateless.
 - **Template resource management**: bundles scenario, slot, template, and system prompt resources, and supports two resource loading modes: `classpath` built-in resources and `local_file` local file resources.
 - **LLM adaptation**: connects to external large models through OpenAI-compatible call chains.
+- **Observability**: automatically records traces, metrics, and structured logs of SDK client/server calls based on OpenTelemetry; integrate by passing one constructor argument on each of the client and the server, with no business code changes, and it can be switched off entirely as needed (see 1.7).
 
 For the API list and usage details provided by the SDK, see [API_Reference.md](API_Reference.md).
 
@@ -36,14 +37,14 @@ flowchart LR
     subgraph Server["Server Agent"]
         B0["Server agent business code"]
         B1["A2A Server SDK<br><br>1. Receive requests<br>2. Task management and event queue management<br>..."]
-        B2["A2A-T Server SDK<br><br>1. Template compliance validation and parameter extraction<br>2. Negotiation state management<br>..."]
+        B2["A2A-T Server SDK<br><br>1. Template compliance validation and parameter extraction<br>2. Negotiation message validation<br>..."]
         B0 --receive responses--- B1
         B0 --A2A-T message validation and parameter extraction--- B2
     end
 
     subgraph Client["Client Agent"]
         A0["Client agent business code"]
-        A1["A2A-T Client SDK<br><br>1. Provide A2A-T prompt templates<br>2. Generate A2A-T protocol template messages<br>3. Negotiation state management<br>..."]
+        A1["A2A-T Client SDK<br><br>1. Provide A2A-T prompt templates<br>2. Generate A2A-T protocol template messages<br>3. Negotiation message generation<br>..."]
         A2["A2A Client SDK<br><br>1. Provide the A2A standard data object model<br>2. Task management and event queue management<br>3. Send requests, multi-protocol support: JSON-RPC, HTTP/REST<br>..."]
         A0 --generate A2A-T protocol messages--- A1
         A0 --assemble A2A extensions and send requests--- A2
@@ -88,7 +89,7 @@ flowchart TD
 1. JDK 17+ is required, and the build tool must be Maven 3.8+.
 2. Full multi-agent protocol interaction development requires the A2A official Java SDK (a2a-java, `org.a2aproject.sdk`) as well, with a version no lower than `1.0.0.Beta1`.
 3. Prompt resources support two sources: `classpath` (default; loads the resources bundled in the `a2a-t-resources` jar) and `local_file` (local file resources); in `local_file` mode business content is local-first and falls back to the built-in copy when missing (overlay).
-4. Negotiation state storage provides only `in_memory`; the state is lost when the process exits.
+4. The SDK is stateless: negotiation session state travels with the A2A-T metadata (`negotiationContext`) of each message and is not stored inside the SDK; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation` and the `negotiation/{handler,runtime,store,types}` packages) were deprecated since v1.1.0 and removed in v1.2.0.
 5. The A2A-T SDK does not provide an agent HTTP service framework, a registry center client, authentication, or key management capabilities; these must be integrated by the business system.
 
 ## 1.3 Environment Preparation
@@ -361,12 +362,18 @@ A2AT_LLM_API_KEY={your_llm_api_key}
 # Base URL for the configured LLM provider.
 A2AT_LLM_BASE_URL=https://api.deepseek.com
 
-# Selects the negotiation state store implementation.
-A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
-
 # Input limits
 A2AT_INPUT_TEXT_MAX_CHARS=16384
 ```
+
+The SDK also supports file-less configuration through same-named OS environment variables. For example, set `A2AT_LLM_PROVIDER`, `A2AT_LLM_MODEL`, `A2AT_LLM_BASE_URL`, and `A2AT_LLM_API_KEY` in the process environment, then construct `new A2ATClient()` or `new A2ATServer()`. The no-arg constructors attempt to load `./.env` first but allow it to be absent.
+
+Configuration rules:
+
+1. Precedence is **keys defined in the `.env` file > same-named OS environment variables > SDK defaults**.
+2. A file entry such as `KEY=` is an explicit empty value and does not fall back to the environment. Depending on the key, it selects an SDK default or fails required-key validation.
+3. File values support `${VAR}` references to process environment variables or earlier file entries; undefined references expand to an empty value. For example, `A2AT_LLM_API_KEY=${LLM_API_KEY}` avoids storing the key directly in the file.
+4. An explicitly supplied path must exist, while the default `./.env` used by a no-arg constructor may be absent. Configuration is captured at construction; reconstruct the facade after changing environment variables.
 
 > `A2AT_LLM_API_KEY` is the key used to **call the external large model**. Keep it safe.
 >
@@ -683,7 +690,7 @@ import net.openan.a2at.sdk.client.A2ATClient;
 A2ATClient client = new A2ATClient(Path.of("client.env"));
 ```
 
-Both `A2ATClient` and `A2ATServer` take the `.env` file path explicitly at construction (the Java SDK does not auto-discover configuration files); the path is resolved against the process working directory, so an absolute path is recommended.
+Both `A2ATClient` and `A2ATServer` accept an explicit `.env` path as shown above. For environment-only or default-file configuration, use `new A2ATClient()` or `new A2ATServer()`: the SDK attempts to read `./.env`, allows it to be absent, and merges same-named OS environment variables using the precedence described in Step2. Explicit relative paths are resolved against the process working directory, so an absolute path is recommended.
 
 #### Step6 Generate the A2A-T Template Message
 
@@ -1612,7 +1619,7 @@ Notes:
 
 #### Step3 Configure the resource source
 
-Edit `client.env` (`server.env` on the server side) to switch the resource source to local files and specify the root directory:
+Edit `client.env` (`server.env` on the server side), or set the same-named OS environment variables, to switch the resource source to local files and specify the root directory:
 
 ```properties
 A2AT_LANGUAGE=en-US
@@ -1624,7 +1631,7 @@ Notes:
 
 1. `A2AT_PROMPT_SOURCE_TYPE` takes `classpath` (default) or `local_file`; any other value reports `Unsupported prompt source type` at construction time.
 2. In `local_file` mode, `A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR` is required: when unset, an error is reported prompting you to set `A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR`; assembly also fails when the path does not exist or is not a directory.
-3. Relative paths of the local root directory are resolved against the directory of the `.env` file; absolute paths are recommended.
+3. When a `.env` file is loaded, a relative local root is resolved against that file's directory; when no file is loaded, it is resolved against the process working directory. Absolute paths are recommended.
 4. In `classpath` mode, a configured local root directory is ignored: the generation/validation path logs a warning, while the template-query path ignores it silently.
 5. Business content is local-first with built-in fallback: a `template.md`, `slot.json` or `scenarios.json` missing from the local root falls back to the built-in classpath copy (each resource path warns once about the fallback); `scenarios.json` may be omitted entirely.
 
@@ -1776,9 +1783,220 @@ quarkus.log.category."net.openan.a2at.sdk.llm.call".handlers=llm-call
 
 > Note: the SDK only produces log events and never configures output destinations; both the output path and the rotation policy are entirely decided by the embedding application's appender (the examples above are recommendations). When `A2AT_LLM_DETAIL_LOG_ENABLED` is enabled, every LLM call prints full payloads — set a per-file size cap and a retention window as shown to avoid filling up the disk. If the application provides no SLF4J binding (e.g. logback/log4j2), the log events are discarded with only a single "No SLF4J providers were found" warning.
 
-## 1.7 Configuration Item List
+## 1.7 Observability Integration Guide
 
-The sample configuration file provided by the SDK is `env.example`. When constructing the A2A-T Client and the A2A-T Server, copy the file to the corresponding `client.env` / `server.env`. The configuration items are described below:
+### 1.7.1 Capability Overview
+
+Purpose: answer the question "what happened inside the SDK" during joint debugging and O&M — which client/server call ran, how long it took, how many tokens the LLM call consumed, and how many rounds a negotiation went through before converging. The SDK's observability module (`a2a-t-observability`) is based on OpenTelemetry (the industry-standard observability data framework) and records the SDK call process. The recorded data falls into three categories:
+
+| Data type | Description | Typical use |
+| --- | --- | --- |
+| Traces | Each `A2ATClient` / `A2ATServer` method call is one record (span); manual records opened in business code are joined with them into one trace | Troubleshoot "which call is slow or failing" and confirm the call sequence |
+| Metrics | Time-aggregated values, such as the LLM input/output token usage and the number of negotiation rounds to convergence | Observe overall trends and configure alerts |
+| Logs | Structured records (JSON) of key events, automatically carrying the trace identity | Look up the detailed messages of one call by the trace identity |
+
+Integration: **call `ObservabilitySetup.ensureConfigured` once at process start, and pass one `SdkOperationSpans` instance when constructing `A2ATClient` / `A2ATServer`**; afterwards the SDK records the data above automatically — no business code changes and no hand-written OpenTelemetry code are needed. Without a data collection endpoint, the records go to the console as JSON lines (directly visible during joint debugging); with an endpoint configured, they are exported over OTLP to an OpenTelemetry collector and viewed in a backend (such as Jaeger).
+
+Notes:
+
+1. Observability is an optional capability delivered as the standalone Maven module `a2a-t-observability`; without the dependency the SDK behavior is unaffected.
+2. The observability logic has zero impact on the business flow: a recording failure only produces a warning log and never interrupts request processing; it can be switched off entirely or per data type.
+3. Difference from section 1.6: section 1.6 covers the SDK-internal LLM call logs (for prompt tuning), while this section covers the SDK call chain, whose data can be exported to a unified observability backend.
+4. Current scope: this module records SDK client/server calls, LLM token usage, and negotiation rounds. Automatic recording on the A2A transport (request entry records, per-event streaming records, trace-context propagation over request headers) ships in the follow-up module `a2a-t-observability-a2a`.
+
+### 1.7.2 Integration Steps
+
+#### Step1 Add the Dependency
+
+The observability code ships as the standalone module `a2a-t-observability`; the OpenTelemetry SDK and the OTLP exporter it assembles at runtime are separate dependencies — without them the initialization detects their absence, logs one warning, and stays inactive (no records are produced and the business flow is unaffected). With the BOM imported (see 1.4.3 Step1), add:
+
+```xml
+<!-- A2A-T observability module (compiles against the OpenTelemetry API only) -->
+<dependency>
+    <groupId>net.openan.a2a-t.sdk</groupId>
+    <artifactId>a2a-t-observability</artifactId>
+</dependency>
+
+<!-- OpenTelemetry SDK and OTLP exporter: runtime components assembled by the module -->
+<dependency>
+    <groupId>io.opentelemetry</groupId>
+    <artifactId>opentelemetry-sdk</artifactId>
+    <version>1.64.0</version>
+</dependency>
+<dependency>
+    <groupId>io.opentelemetry</groupId>
+    <artifactId>opentelemetry-exporter-otlp</artifactId>
+    <version>1.64.0</version>
+    <scope>runtime</scope>
+</dependency>
+```
+
+> If the environment already has the OpenTelemetry components (for example, other observability capabilities are integrated), keep the existing versions and skip the last two dependencies. With only the OpenTelemetry API on the classpath, every entry point stays a no-op.
+
+#### Step2 One-time Initialization
+
+Call the initialization once at process start (for example, at the top of `main`); it assembles the trace/metric/log pipelines from the configuration and registers the global OpenTelemetry instance:
+
+```java
+import net.openan.a2at.sdk.observability.A2ATObservabilityConfig;
+import net.openan.a2at.sdk.observability.ObservabilitySetup;
+
+ObservabilitySetup.ensureConfigured(A2ATObservabilityConfig.fromEnv());
+```
+
+Notes:
+
+1. The call is idempotent: later invocations are no-ops, and if the application has already registered a global OpenTelemetry instance itself, the SDK keeps it and never overrides the existing configuration.
+2. Configuration can also be supplied explicitly: `A2ATObservabilityConfig.builder().endpoint(...).serviceName(...).build()` (explicit builder values take precedence over environment variables), or `A2ATObservabilityConfig.fromMap(map)` with the entries of the process `.env` file. For the complete configuration list, see 1.7.4.
+
+#### Step3 Client and Server Integration
+
+Pass one `SdkOperationSpans` instance (the SDK's `TelemetryHook` implementation) when constructing the client and the server; every public method of the constructed instance is then observed automatically:
+
+```java
+import net.openan.a2at.sdk.client.A2ATClient;
+import net.openan.a2at.sdk.observability.SdkOperationSpans;
+
+A2ATClient client = new A2ATClient(envPath, new SdkOperationSpans());  // pass once at construction; no other business code changes
+```
+
+```java
+import net.openan.a2at.sdk.server.A2ATServer;
+import net.openan.a2at.sdk.observability.SdkOperationSpans;
+
+A2ATServer server = new A2ATServer(envPath, new SdkOperationSpans());
+```
+
+After that, each method call (`generateTaskPrompt`, `validateTaskPromptAndDataFilling`, the negotiation entry points, and so on) is recorded as a span named `a2at.sdk.client.{method}` / `a2at.sdk.server.{method}`, and a negotiation that reaches a terminal status (agreed/rejected) reports the converged-rounds metric `a2at.negotiation.total_rounds` automatically. The existing single-argument constructors keep working and behave exactly as before (no records).
+
+#### Step4 LLM Call Integration (Optional)
+
+The client and server methods above call the LLM internally; to record the token usage of those calls (or of any own `LLMClient` usage), wrap the client with `ObservabilityLLMClient`:
+
+```java
+import net.openan.a2at.sdk.llm.LLMClient;
+import net.openan.a2at.sdk.observability.ObservabilityLLMClient;
+
+LLMClient observed = new ObservabilityLLMClient(delegate);
+```
+
+Each `structured(...)` response then records the input/output token usage into the `gen_ai.client.token.usage` histogram (distinguished by the `gen_ai.token.type` attribute); the usage is also stashed for the upcoming protocol-layer records to pick up.
+
+#### Step5 Configure the Data Destination
+
+The observability configuration is read from **OS environment variables** (or from the `.env` entries passed through `A2ATObservabilityConfig.fromMap`). Common settings:
+
+| Environment variable | Default | Description |
+| --- | --- | --- |
+| `A2AT_OBSERVABILITY_ENABLED` | `true` | Master switch; set to `false` and the module becomes fully transparent, producing no records |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Data collection endpoint address. When unset, records are printed to the console as JSON lines for direct inspection during joint debugging |
+| `OTEL_SERVICE_NAME` (or `A2AT_SERVICE_NAME`) | `a2a-t-agent` | The service name of this process shown in the backend; use different values for the client and the server (`A2AT_SERVICE_NAME` wins when both are set) |
+| `A2AT_EXPORTER_PROTOCOL` | `grpc` | Export protocol; `http/protobuf` is also supported |
+
+Without `OTEL_EXPORTER_OTLP_ENDPOINT` configured, the process logs the warning `a2at: no OTLP endpoint configured; using Console exporters (dev mode)` at startup, and every span/metric/log record is printed as one JSON line through the SLF4J logger `net.openan.a2at.sdk.observability.console` for direct inspection. With an endpoint configured, the three signal pipelines export to `<endpoint>` (gRPC) or to `<endpoint>/v1/traces`, `<endpoint>/v1/metrics`, and `<endpoint>/v1/logs` (`http/protobuf`).
+
+#### Step6 Verify the Integration
+
+The repository ships a runnable offline sample (Console mode: client call records, LLM token metrics, manual spans, and the negotiation rounds metric, all printed to the console in one process — no OTLP backend, no real LLM, and no server required); run the sample before integrating into your own project:
+
+```bash
+mvn -pl a2a-t-sample compile exec:java -Dexec.mainClass=net.openan.a2at.sample.observability.ObservabilitySampleMain
+```
+
+For details, see [a2a-t-sample/observability/README.md](../../a2a-t-sample/observability/README.md).
+
+### 1.7.3 What Gets Recorded Automatically
+
+After integration, no observability code is needed; the SDK records automatically per action:
+
+| Action | What is recorded automatically |
+| --- | --- |
+| A public method of `A2ATClient` / `A2ATServer` is called (constructed with `SdkOperationSpans`) | One trace record named `a2at.sdk.{role}.{method}` (`role` is `client` or `server`); it ends OK on success and carries the exception with an ERROR status when the call fails |
+| A negotiation reaches a terminal status (agreed/rejected) | The converged-rounds metric `a2at.negotiation.total_rounds` (unit `{round}`), carrying the `gen_ai.agent.a2at.extension.name=Negotiation-T`, `negotiation.id`, and `outcome` attributes |
+| The LLM is called through an `ObservabilityLLMClient` | The input/output token usage metric `gen_ai.client.token.usage` (unit `{token}`, split by `gen_ai.token.type=input`/`output`) |
+| A manual `A2ATSpan` is opened in business code | One span with the given name, parented under the currently active span (see 1.7.5) |
+
+Notes:
+
+1. Trace records are produced only when the trace signal is on; metrics and logs keep working with traces switched off (per-data-type switches in 1.7.4).
+2. The attribute keys prefixed with `gen_ai.agent.a2at.` (such as `extension.name`, `task.type`, `negotiation.id`, `notification.topic`) are reserved for A2A-T business attributes; automatic extraction from A2A messages arrives with the protocol-layer module, and business code can already attach the same keys manually (see 1.7.5).
+
+### 1.7.4 Configuration Reference
+
+The observability configuration items are read from OS environment variables (or from the `.env` entries passed through `A2ATObservabilityConfig.fromMap`; explicit `A2ATObservabilityConfig.builder()` values take precedence over both):
+
+| Environment variable | Default | Description |
+| --- | --- | --- |
+| `A2AT_OBSERVABILITY_ENABLED` | `true` | Master switch; `false` makes the module fully transparent |
+| `A2AT_TRACE_ENABLED` / `A2AT_METRIC_ENABLED` / `A2AT_LOG_ENABLED` | `true` | Per-data-type switches; for example, metrics and logs keep working with traces switched off |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Data collection endpoint; when unset, records go to the console (joint-debugging mode) |
+| `A2AT_CONSOLE_EXPORTER` | `true` | Set to `false` to turn off the console output of the joint-debugging mode (no output at all when no collection endpoint is configured) |
+| `OTEL_SERVICE_NAME` (or `A2AT_SERVICE_NAME`) | `a2a-t-agent` | Service name (`A2AT_SERVICE_NAME` wins when both are set) |
+| `A2AT_AGENT_ROLE` | unset | Process role marker (such as `client` / `server`), written into the resource attribute `agent.role` |
+| `A2AT_EXPORTER_PROTOCOL` | `grpc` | Export protocol; `http/protobuf` (alias `http`) is also supported |
+| `A2AT_EXTRACT_REQUEST` / `A2AT_EXTRACT_RESPONSE` | `false` | Whether to write the request/response message payload into the observability records (truncated per the same rule as the payload logs); reserved, takes effect with the protocol-layer module |
+| `A2AT_LOGS_PAYLOAD_ENABLED` | `false` | Whether to include the message payload in the structured logs |
+| `A2AT_LOGS_PAYLOAD_MAX_LENGTH` | `4096` | Maximum length (characters) of one payload entry; the excess is truncated and marked with `[truncated]` |
+| `OTEL_INSTRUMENTATION_A2AT_SDK_ENABLED` | `true` | Hard switch; `false` disables all observability logic |
+
+> Risk warning: with `A2AT_EXTRACT_REQUEST` / `A2AT_EXTRACT_RESPONSE` or `A2AT_LOGS_PAYLOAD_ENABLED` enabled, the request and response payloads (including the prompt content) enter the observability records and may contain sensitive information — use them only during joint debugging and keep them off in production; long payloads also increase the data volume significantly, so control them with `A2AT_LOGS_PAYLOAD_MAX_LENGTH`. For redaction, set a custom `payloadRedactor` function on the `A2ATObservabilityConfig` builder (redaction runs before truncation) and pass the config to `ObservabilitySetup.ensureConfigured(config)`.
+
+### 1.7.5 Adding Observability Data in Business Code (Optional)
+
+Beyond the automatic records, the SDK provides three additional entry points for use as needed:
+
+**1. Add business attributes to the current span**
+
+In business code, call `CurrentSpans.current()` to get a view of the currently active span and append custom attributes (for example, a business order number):
+
+```java
+import net.openan.a2at.sdk.observability.A2ATCurrentSpan;
+import net.openan.a2at.sdk.observability.CurrentSpans;
+
+A2ATCurrentSpan span = CurrentSpans.current();
+if (span != null) {
+    span.setAttribute("biz.order_id", orderId);
+}
+```
+
+It returns `null` when observability is not integrated or no span is in progress; the caller just checks for `null`. The view also exposes the `traceId()` / `spanId()` of the current span for correlating business logs.
+
+**2. Record a piece of business processing manually**
+
+Use `A2ATSpan` to record the duration and attributes of a piece of business processing (try-with-resources; call `recordError` in the catch path so the span ends with an ERROR status):
+
+```java
+import net.openan.a2at.sdk.observability.A2ATSpan;
+
+A2ATSpan span = new A2ATSpan("query-ne-config").open();
+try (span) {
+    span.setAttribute("ne.name", neName);
+    queryNeConfig(neName);
+} catch (RuntimeException e) {
+    span.recordError(e);   // records the exception and ends the span with an ERROR status
+    throw e;
+}
+```
+
+A span opened inside a client/server call (or inside another `A2ATSpan`) is parented automatically into the same trace.
+
+**3. Report business metrics and structured logs directly**
+
+The negotiation rounds metric can also be reported from business code (terminal outcomes only: `accept` / `reject` / `abort`):
+
+```java
+import net.openan.a2at.sdk.observability.NegotiationMetrics;
+
+NegotiationMetrics.reportRounds(negotiationId, "accept", totalRounds);
+```
+
+Structured JSON log events (carrying `trace_id` / `span_id` automatically when a span is active) are emitted through `ObservabilityLogs.logEvent(...)` on the logger `net.openan.a2at.sdk.observability`.
+
+> The entry points above automatically become no-ops (producing no records) when the OpenTelemetry SDK is not on the classpath or the switches are off, so the business code needs no extra checks. In addition, `TracePropagation.inject(headers)` / `TracePropagation.extract(headers)` propagate the W3C `traceparent` identity over plain header maps for self-managed transports.
+
+## 1.8 Configuration Item List
+
+The sample configuration file provided by the SDK is `env.example`. Copy it to `client.env` / `server.env` and pass an explicit path, copy it to `./.env` for no-arg construction, or omit files and use same-named OS environment variables. File values override environment values, explicit empty file values do not fall back, and only the default file may be absent. The configuration items are described below:
 
 | Configuration Item | Description |
 | --- | --- |
@@ -1790,9 +2008,12 @@ The sample configuration file provided by the SDK is `env.example`. When constru
 | `A2AT_LLM_MODEL` | Model name |
 | `A2AT_LLM_API_KEY` | LLM API key |
 | `A2AT_LLM_BASE_URL` | LLM service address (OpenAI-compatible) |
-| `A2AT_LLM_MAX_TOKENS` | Maximum number of generated tokens for completion calls; sample value `2000`, provider default when left empty |
+| `A2AT_LLM_MAX_TOKENS` | Maximum number of generated tokens for structured completion calls; default `16384` (leaves room for a reasoning model's thinking plus the JSON object); `none`/`null` disables the cap and leaves the provider parameter unset; zero, negative and non-integer values are configuration errors |
 | `A2AT_LLM_TEMPERATURE` | Sampling temperature; sample value `0`, provider default when left empty |
 | `A2AT_LLM_TIMEOUT_SECONDS` | LLM request timeout in seconds; sample value `60`, provider default when left empty |
+| `A2AT_LLM_TIMEOUT_RETRIES` | Extra attempts after a transport timeout; range 0-5, default `0` |
+| `A2AT_LLM_RESPONSE_FORMAT` | Structured response mode; `json_schema` enforces the supplied schema, `json_object` is a portable fallback; default `json_schema` |
+| `A2AT_LLM_EXTRA_BODY` | Optional provider-specific request fields as a JSON object, forwarded verbatim; not set when left empty |
 | `A2AT_LLM_HISTORY_WINDOW` | Number of session history messages to keep, default `10` |
 | `A2AT_LLM_REASONING_EFFORT` | Reasoning effort level; one of `none`/`minimal`/`low`/`medium`/`high`/`xhigh`, not set when left empty |
 | `A2AT_LLM_DISABLE_SYSTEM_PROXY` | Whether to bypass the system HTTP proxy when accessing the LLM, default `false` |
@@ -1801,7 +2022,6 @@ The sample configuration file provided by the SDK is `env.example`. When constru
 | `A2AT_LLM_SESSION_MAX_PER_PROVIDER` | Maximum number of tracked sessions per provider, default `100` |
 | `A2AT_LLM_MAX_ATTEMPTS` | Maximum number of attempts for retryable LLM steps; range 1-10 (out-of-range values are clamped), default `3` |
 | `A2AT_LLM_DETAIL_LOG_ENABLED` | Whether to print the full LLM request/response payloads (no truncation), default `false`; enabling it may expose sensitive information or consume log space — use only in the DEBUG phase and keep disabled in production; timestamp/token/latency summary logs are emitted at DEBUG level on the dedicated logger `net.openan.a2at.sdk.llm.call`, see 1.6 |
-| `A2AT_NEGOTIATION_STATE_STORE_TYPE` | Negotiation state storage; currently supports `in_memory` |
 
 ## 1.8 Observability Integration Layer
 

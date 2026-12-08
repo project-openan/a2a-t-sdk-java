@@ -1,6 +1,30 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.core.model;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -29,8 +53,21 @@ public record LlmConfig(
         boolean sslVerify,
         boolean detailLogEnabled,
         @Nullable String reasoningEffort,
+        @Nullable Map<String, Object> extraBody,
+        String responseFormat,
+        int timeoutRetries,
         int maxAttempts,
         List<String> parseErrors) {
+
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    public static final int DEFAULT_MAX_TOKENS = 16384;
+
+    public static final String DEFAULT_RESPONSE_FORMAT = "json_schema";
+
+    private static final int MAX_TIMEOUT_RETRIES = 5;
+
+    private static final List<String> VALID_RESPONSE_FORMATS = List.of("json_object", "json_schema");
 
     private static final String DEFAULT_PROVIDER = "openai";
 
@@ -52,6 +89,49 @@ public record LlmConfig(
 
     public LlmConfig {
         parseErrors = List.copyOf(parseErrors);
+        if (extraBody != null) {
+            extraBody = Collections.unmodifiableMap(new LinkedHashMap<>(extraBody));
+        }
+    }
+
+    /** Constructor predating provider-specific structured-request options. */
+    public LlmConfig(
+            String provider,
+            String model,
+            String apiKey,
+            String baseUrl,
+            int historyWindow,
+            @Nullable Integer maxTokens,
+            @Nullable Double temperature,
+            @Nullable Double timeoutSeconds,
+            int sessionMaxTotal,
+            int sessionMaxPerProvider,
+            boolean disableSystemProxy,
+            boolean sslVerify,
+            boolean detailLogEnabled,
+            @Nullable String reasoningEffort,
+            int maxAttempts,
+            List<String> parseErrors) {
+        this(
+                provider,
+                model,
+                apiKey,
+                baseUrl,
+                historyWindow,
+                maxTokens,
+                temperature,
+                timeoutSeconds,
+                sessionMaxTotal,
+                sessionMaxPerProvider,
+                disableSystemProxy,
+                sslVerify,
+                detailLogEnabled,
+                reasoningEffort,
+                null,
+                DEFAULT_RESPONSE_FORMAT,
+                0,
+                maxAttempts,
+                parseErrors);
     }
 
     /** Pre-{@code sslVerify} signature kept for binary compatibility; TLS peer verification stays enabled. */
@@ -107,11 +187,7 @@ public record LlmConfig(
                         A2ATConfigKeys.Llm.HISTORY_WINDOW,
                         DEFAULT_HISTORY_WINDOW,
                         parseErrors),
-                parseOptionalNumeric(
-                        values.get(A2ATConfigKeys.Llm.MAX_TOKENS),
-                        A2ATConfigKeys.Llm.MAX_TOKENS,
-                        parseErrors,
-                        Integer::parseInt),
+                parseMaxTokens(values.get(A2ATConfigKeys.Llm.MAX_TOKENS), parseErrors),
                 parseOptionalNumeric(
                         values.get(A2ATConfigKeys.Llm.TEMPERATURE),
                         A2ATConfigKeys.Llm.TEMPERATURE,
@@ -145,8 +221,78 @@ public record LlmConfig(
                         false,
                         parseErrors),
                 parseReasoningEffort(values.get(A2ATConfigKeys.Llm.REASONING_EFFORT)),
+                parseExtraBody(values.get(A2ATConfigKeys.Llm.EXTRA_BODY), parseErrors),
+                parseResponseFormat(values.get(A2ATConfigKeys.Llm.RESPONSE_FORMAT), parseErrors),
+                parseTimeoutRetries(values.get(A2ATConfigKeys.Llm.TIMEOUT_RETRIES), parseErrors),
                 parseMaxAttempts(values.get(A2ATConfigKeys.Llm.MAX_ATTEMPTS)),
                 parseErrors);
+    }
+
+    private static @Nullable Integer parseMaxTokens(String rawValue, List<String> parseErrors) {
+        if (StringUtils.isBlank(rawValue)) {
+            return DEFAULT_MAX_TOKENS;
+        }
+        String normalized = rawValue.trim();
+        if ("none".equalsIgnoreCase(normalized) || "null".equalsIgnoreCase(normalized)) {
+            return null;
+        }
+        try {
+            int parsed = Integer.parseInt(normalized);
+            if (parsed <= 0) {
+                parseErrors.add(A2ATConfigKeys.Llm.MAX_TOKENS + ": must be greater than zero, or 'none'/'null'");
+                return null;
+            }
+            return parsed;
+        } catch (NumberFormatException error) {
+            parseErrors.add(String.format(NON_NUMERIC_MESSAGE_FORMAT, A2ATConfigKeys.Llm.MAX_TOKENS, normalized));
+            return null;
+        }
+    }
+
+    private static @Nullable Map<String, Object> parseExtraBody(String rawValue, List<String> parseErrors) {
+        if (StringUtils.isBlank(rawValue)) {
+            return null;
+        }
+        try {
+            Map<String, Object> parsed = OBJECT_MAPPER.readValue(rawValue.trim(), new TypeReference<>() {});
+            if (parsed != null) {
+                return parsed;
+            }
+        } catch (JsonProcessingException | IllegalArgumentException error) {
+            // The common parse error below deliberately avoids echoing provider-specific values.
+        }
+        parseErrors.add(A2ATConfigKeys.Llm.EXTRA_BODY + ": must be a JSON object");
+        return null;
+    }
+
+    private static String parseResponseFormat(String rawValue, List<String> parseErrors) {
+        if (StringUtils.isBlank(rawValue)) {
+            return DEFAULT_RESPONSE_FORMAT;
+        }
+        String normalized = rawValue.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!VALID_RESPONSE_FORMATS.contains(normalized)) {
+            parseErrors.add(A2ATConfigKeys.Llm.RESPONSE_FORMAT + ": must be one of " + VALID_RESPONSE_FORMATS);
+            return DEFAULT_RESPONSE_FORMAT;
+        }
+        return normalized;
+    }
+
+    private static int parseTimeoutRetries(String rawValue, List<String> parseErrors) {
+        if (StringUtils.isBlank(rawValue)) {
+            return 0;
+        }
+        String normalized = rawValue.trim();
+        try {
+            int parsed = Integer.parseInt(normalized);
+            if (parsed < 0 || parsed > MAX_TIMEOUT_RETRIES) {
+                parseErrors.add(A2ATConfigKeys.Llm.TIMEOUT_RETRIES + ": must be between 0 and " + MAX_TIMEOUT_RETRIES);
+                return 0;
+            }
+            return parsed;
+        } catch (NumberFormatException error) {
+            parseErrors.add(String.format(NON_NUMERIC_MESSAGE_FORMAT, A2ATConfigKeys.Llm.TIMEOUT_RETRIES, normalized));
+            return 0;
+        }
     }
 
     private static int parseMaxAttempts(String rawValue) {

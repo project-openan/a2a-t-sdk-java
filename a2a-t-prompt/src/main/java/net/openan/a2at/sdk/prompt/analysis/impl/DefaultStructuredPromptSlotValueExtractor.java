@@ -18,6 +18,7 @@ import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.prompt.analysis.model.StructuredSlotExtractionResult;
 import net.openan.a2at.sdk.prompt.analysis.model.StructuredSlotValidationError;
 import net.openan.a2at.sdk.prompt.resources.loader.PromptSlotSchemaLoader;
+import net.openan.a2at.sdk.prompt.resources.loader.PromptTemplateTextLoader;
 import net.openan.a2at.sdk.prompt.resources.model.PromptSlotDefinition;
 import net.openan.a2at.sdk.prompt.resources.model.PromptSlotSchema;
 import org.jspecify.annotations.Nullable;
@@ -49,16 +50,34 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
 
     private final PromptSlotSchemaLoader slotSchemaLoader;
 
+    @Nullable
+    private final PromptTemplateTextLoader templateLoader;
+
     private final String systemPrompt;
 
     private final String userPrompt;
 
     public DefaultStructuredPromptSlotValueExtractor(
             LLMClient llmClient, PromptSlotSchemaLoader slotSchemaLoader, String systemPrompt, String userPrompt) {
+        this(llmClient, slotSchemaLoader, systemPrompt, userPrompt, null);
+    }
+
+    public DefaultStructuredPromptSlotValueExtractor(
+            LLMClient llmClient,
+            PromptSlotSchemaLoader slotSchemaLoader,
+            String systemPrompt,
+            String userPrompt,
+            @Nullable PromptTemplateTextLoader templateLoader) {
         this.llmClient = llmClient;
         this.slotSchemaLoader = slotSchemaLoader;
         this.systemPrompt = systemPrompt;
         this.userPrompt = userPrompt;
+        this.templateLoader = templateLoader;
+    }
+
+    @Override
+    public String provider() {
+        return llmClient.provider();
     }
 
     @Override
@@ -75,9 +94,11 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
     private StructuredSlotExtractionResult doExtractSlots(
             Object userInput, String scenarioCode, String language, Map<String, Object> dataSchema) {
         PromptSlotSchema slotSchema = slotSchemaLoader.loadSlotSchema(scenarioCode, language);
+        String templateText = templateLoader == null ? null : templateLoader.loadTemplate(scenarioCode, language);
         String payload = llmClient
                 .structured(
-                        toStructuredMessages(buildMessages(userInput, scenarioCode, language, slotSchema, dataSchema)),
+                        toStructuredMessages(
+                                buildMessages(userInput, scenarioCode, language, slotSchema, templateText, dataSchema)),
                         buildSchema(slotSchema),
                         null,
                         null)
@@ -90,6 +111,7 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
             String scenarioCode,
             String language,
             PromptSlotSchema slotSchema,
+            @Nullable String templateText,
             Map<String, Object> dataSchema) {
         String slotLines;
         try {
@@ -106,6 +128,10 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
                 + String.valueOf(userInput)
                 + "\n\n[slots]\n"
                 + slotLines;
+        String terminology = extractTerminology(templateText);
+        if (!terminology.isEmpty()) {
+            content += "\n\n[terminology]\n" + terminology;
+        }
         if (dataSchema != null && !dataSchema.isEmpty()) {
             content += "\n\n[data_schema]\n";
             try {
@@ -117,14 +143,67 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
         return List.of(new PromptMessage("system", systemPrompt), new PromptMessage("user", content));
     }
 
+    private static String extractTerminology(@Nullable String templateText) {
+        if (templateText == null) {
+            return "";
+        }
+        int start = -1;
+        int markerLength = 0;
+        for (String marker : List.of("## Terminology Explanation", "## 术语解释")) {
+            int index = templateText.indexOf(marker);
+            if (index >= 0) {
+                start = index;
+                markerLength = marker.length();
+                break;
+            }
+        }
+        if (start < 0) {
+            return "";
+        }
+        int nextHeader = templateText.indexOf("\n## ", start + markerLength);
+        String section = nextHeader < 0 ? templateText.substring(start) : templateText.substring(start, nextHeader);
+        return section.strip();
+    }
+
     private Map<String, Object> buildSchema(PromptSlotSchema slotSchema) {
         List<String> slotNames = slotSchema.slotDefinitions().stream()
                 .map(PromptSlotDefinition::name)
                 .toList();
+        Map<String, Object> slotProperties = new LinkedHashMap<>();
+        for (String slotName : slotNames) {
+            slotProperties.put(slotName, Map.of("type", List.of("string", "null")));
+        }
+        Map<String, Object> errorProperties = new LinkedHashMap<>();
+        errorProperties.put("slot_name", Map.of("type", "string", "enum", slotNames));
+        errorProperties.put(
+                "code",
+                Map.of(
+                        "type",
+                        "string",
+                        "enum",
+                        List.of(
+                                "slot.not_provided",
+                                "slot.constraint_violated",
+                                "slot.intent_unclear",
+                                "missing_input",
+                                "invalid_value")));
+        errorProperties.put("facts", Map.of("type", "object", "additionalProperties", Map.of("type", "string")));
+        errorProperties.put("message", Map.of("type", "string"));
+        Map<String, Object> errorItem = new LinkedHashMap<>();
+        errorItem.put("type", "object");
+        errorItem.put("additionalProperties", false);
+        errorItem.put("required", List.of("slot_name", "code"));
+        errorItem.put("properties", errorProperties);
+        Map<String, Object> slots = new LinkedHashMap<>();
+        slots.put("type", "object");
+        slots.put("additionalProperties", false);
+        slots.put("required", slotNames);
+        slots.put("properties", slotProperties);
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");
+        schema.put("additionalProperties", false);
         schema.put("required", List.of("slots", "slot_errors"));
-        schema.put("slotNames", slotNames);
+        schema.put("properties", Map.of("slots", slots, "slot_errors", Map.of("type", "array", "items", errorItem)));
         return schema;
     }
 

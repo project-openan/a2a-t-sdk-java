@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sample.service_recovery.server.flow;
 
 import java.util.List;
@@ -31,9 +50,6 @@ import org.a2aproject.sdk.spec.Part;
  * @since 2026-08
  */
 public final class ServerSampleFlow {
-    static final String NOTIFICATION_T_EXTENSION_URI_NL =
-            "https://projects.tmforum.org/a2aproject/telecommunication/extensions/Notification-T/NL/v1";
-
     static final String NOTIFICATION_T_EXTENSION_URI =
             "https://projects.tmforum.org/a2aproject/telecommunication/extensions/Notification-T/v1";
 
@@ -147,8 +163,7 @@ public final class ServerSampleFlow {
         String modernValue = headers.get("A2A-Extensions");
         String legacyValue = headers.get("X-A2A-Extensions");
         String extensionValue = modernValue != null ? modernValue : legacyValue;
-        if (!NOTIFICATION_T_EXTENSION_URI_NL.equals(extensionValue)
-                && !NOTIFICATION_T_EXTENSION_URI.equals(extensionValue)) {
+        if (!NOTIFICATION_T_EXTENSION_URI.equals(extensionValue)) {
             throw new ValueErrorException("a2a client extensions is not exist.");
         }
     }
@@ -158,11 +173,7 @@ public final class ServerSampleFlow {
         if (message == null || message.metadata() == null) {
             throw new ValueErrorException("Expected message metadata for Notification-T prompt");
         }
-        String promptText = stringValue(message.metadata().get(NOTIFICATION_T_EXTENSION_URI_NL));
-        if (promptText.isEmpty()) {
-            promptText = stringValue(message.metadata().get(NOTIFICATION_T_EXTENSION_URI));
-        }
-        return promptText;
+        return stringValue(message.metadata().get(NOTIFICATION_T_EXTENSION_URI));
     }
 
     @SuppressWarnings("unchecked")

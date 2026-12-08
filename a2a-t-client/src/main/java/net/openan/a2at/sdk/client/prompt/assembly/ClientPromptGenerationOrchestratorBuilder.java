@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.client.prompt.assembly;
 
 import java.util.List;
@@ -5,8 +24,8 @@ import net.openan.a2at.sdk.client.prompt.orchestration.DefaultClientPromptGenera
 import net.openan.a2at.sdk.core.model.InputLimitConfig;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.prompt.analysis.impl.DefaultStructuredPromptSlotValueExtractor;
-import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.impl.LlmScenarioRecognizer;
+import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.impl.ScenarioRecognizer;
 import net.openan.a2at.sdk.prompt.resources.loader.ClasspathPromptSlotSchemaLoader;
 import net.openan.a2at.sdk.prompt.resources.loader.ClasspathPromptTemplateLoader;
@@ -145,8 +164,7 @@ public final class ClientPromptGenerationOrchestratorBuilder {
      * @param scenarioRecognizer scenario recognizer implementation
      * @return current builder
      */
-    public ClientPromptGenerationOrchestratorBuilder scenarioRecognizer(
-            ScenarioRecognizer scenarioRecognizer) {
+    public ClientPromptGenerationOrchestratorBuilder scenarioRecognizer(ScenarioRecognizer scenarioRecognizer) {
         this.scenarioRecognizer = scenarioRecognizer;
         return this;
     }
@@ -243,7 +261,7 @@ public final class ClientPromptGenerationOrchestratorBuilder {
                 : slotSchemaLoader;
         PromptSlotValueExtractor effectiveSlotValueExtractor = slotValueExtractor == null
                 ? new DefaultStructuredPromptSlotValueExtractor(
-                        llmClient, effectiveSlotSchemaLoader, slotSystemPrompt, slotUserPrompt)
+                        llmClient, effectiveSlotSchemaLoader, slotSystemPrompt, slotUserPrompt, effectiveTemplateLoader)
                 : slotValueExtractor;
         ScenarioRecognizer effectiveScenarioRecognizer =
                 scenarioRecognizer == null ? new LlmScenarioRecognizer(llmClient)::recognize : scenarioRecognizer;

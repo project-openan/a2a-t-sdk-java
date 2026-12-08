@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.negotiation.generation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -502,7 +521,6 @@ class FromTextLlmPipelineTest {
                 A2AT_PROMPT_SOURCE_TYPE=classpath
                 A2AT_PROMPT_RESOURCE_LOCAL_ROOT_DIR=
                 A2AT_LLM_PROVIDER=local_rule
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
                 """);
         A2ATConfig config = A2ATConfig.load(envFile);
         assertEquals(EN_US, config.prompt().language(), "the default language without A2AT_LANGUAGE is en-US");

@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.client.prompt.orchestration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -924,6 +943,50 @@ class DefaultClientPromptGenerationOrchestratorTest {
     }
 
     @Test
+    void llmFailuresRenderTheConfiguredProviderFact() {
+        PromptSlotValueExtractor extractor = new PromptSlotValueExtractor() {
+            @Override
+            public String provider() {
+                return "qwen-compatible";
+            }
+
+            @Override
+            public StructuredSlotExtractionResult extractSlots(Object userInput, String scenarioCode, String language) {
+                throw new LLMRuntimeError("transport down");
+            }
+        };
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new RecordingScenarioRecognizer(), new FakeTemplateLoader("Site: {site}"), extractor);
+
+        PromptGenerationException error = assertThrows(
+                PromptGenerationException.class,
+                () -> orchestrator.generateTaskPromptFromText("Analyze Site A.", StandardTemplates.ENERGY_SAVING));
+
+        assertTrue(error.getMessage().contains("provider qwen-compatible"));
+        assertTrue(error.getMessage().contains("transport down"));
+    }
+
+    @Test
+    void llmFailuresFallBackToTheExtractorClassWhenProviderIsUnavailable() {
+        class RaisingSlotExtractor implements PromptSlotValueExtractor {
+            @Override
+            public StructuredSlotExtractionResult extractSlots(Object userInput, String scenarioCode, String language) {
+                throw new LLMRuntimeError(null);
+            }
+        }
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new RecordingScenarioRecognizer(), new FakeTemplateLoader("Site: {site}"), new RaisingSlotExtractor());
+
+        PromptGenerationException error = assertThrows(
+                PromptGenerationException.class,
+                () -> orchestrator.generateTaskPromptFromText("Analyze Site A.", StandardTemplates.ENERGY_SAVING));
+
+        assertEquals("llm.invocation_failed", error.getCode());
+        assertTrue(error.getMessage().contains("provider RaisingSlotExtractor"));
+        assertTrue(error.getMessage().contains("null"));
+    }
+
+    @Test
     void generateTaskPromptMapsLlmResponseContractErrorToResultFailure() {
         DefaultClientPromptGenerationOrchestrator orchestrator = new DefaultClientPromptGenerationOrchestrator(
                 (normalizedInput, scenarios, systemPrompt, userPrompt) ->
@@ -1025,6 +1088,32 @@ class DefaultClientPromptGenerationOrchestratorTest {
         assertNotNull(result.failure());
         assertEquals("slot.not_provided", result.failure().code());
         assertTrue(result.failure().message().contains("; "), "both mapped messages must be reported");
+    }
+
+    @Test
+    void generateFromTextPreservesUnclearIntentCodeAndFacts() {
+        PromptSlotValueExtractor extractor = (userInput, scenarioCode, language) -> new StructuredSlotExtractionResult(
+                Map.of("operationType", "调优"),
+                List.of(new StructuredSlotValidationError(
+                        "operationType",
+                        "slot.intent_unclear",
+                        null,
+                        Map.of("slot_label", "Operation Type", "actual", "调优"))));
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new RecordingScenarioRecognizer(), new FakeTemplateLoader("Operation: {operationType}"), extractor);
+
+        PromptGenerationException error = assertThrows(
+                PromptGenerationException.class,
+                () -> orchestrator.generateTaskPromptFromText("调优", StandardTemplates.ENERGY_SAVING));
+
+        assertEquals("slot.intent_unclear", error.getCode());
+        assertEquals(1, error.failedParameters().size());
+        assertEquals(
+                Map.of("slot_label", "Operation Type", "actual", "调优"),
+                error.failedParameters().get(0).facts());
+        assertEquals(
+                "The value of 'Operation Type' (调优) expresses an unclear intent",
+                error.failedParameters().get(0).message());
     }
 
     @Test

@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License"); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 package net.openan.a2at.sdk.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -167,6 +186,66 @@ class LLMClientConfigFromTest {
 
         assertTrue(error.getMessage().contains("sessionMaxTotal"));
         assertTrue(error.getMessage().contains("sessionMaxPerProvider"));
+    }
+
+    @Test
+    void carriesStructuredRequestOptionsThroughFrom() {
+        LlmConfig llmConfig = new LlmConfig(
+                "openai",
+                "qwen",
+                "sk-test",
+                "https://api.example.test/v1",
+                10,
+                16384,
+                null,
+                30.0d,
+                300,
+                100,
+                false,
+                true,
+                false,
+                null,
+                java.util.Map.of("enable_thinking", false),
+                "JSON_OBJECT",
+                2,
+                3,
+                List.of());
+
+        LLMClientConfig config = LLMClientConfig.from(llmConfig);
+
+        assertEquals(java.util.Map.of("enable_thinking", false), config.extraBody());
+        assertEquals("json_object", config.responseFormat());
+        assertEquals(2, config.timeoutRetries());
+    }
+
+    @Test
+    void rejectsInvalidStructuredRequestOptions() {
+        LlmConfig invalidFormat = new LlmConfig(
+                "openai", "qwen", "sk-test", null, 10, null, null, null, 300, 100, false, true, false, null, null,
+                "text", 0, 3, List.of());
+        LlmConfig invalidRetries = new LlmConfig(
+                "openai",
+                "qwen",
+                "sk-test",
+                null,
+                10,
+                null,
+                null,
+                null,
+                300,
+                100,
+                false,
+                true,
+                false,
+                null,
+                null,
+                "json_schema",
+                6,
+                3,
+                List.of());
+
+        assertThrows(LLMConfigError.class, () -> LLMClientConfig.from(invalidFormat));
+        assertThrows(LLMConfigError.class, () -> LLMClientConfig.from(invalidRetries));
     }
 
     @Test

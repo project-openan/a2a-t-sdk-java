@@ -34,7 +34,8 @@ public final class LLMClientFactory {
         String normalizedProvider = normalizeProvider(provider);
         Class<? extends LLMClient> clientClass = CLIENTS.get(normalizedProvider);
         if (clientClass == null) {
-            throw new LLMConfigError("Unknown llm provider: " + normalizedProvider + ". Available: " + availableProviders());
+            throw new LLMConfigError(
+                    "Unknown llm provider: " + normalizedProvider + ". Available: " + availableProviders());
         }
         try {
             return clientClass.getConstructor(LLMClientConfig.class).newInstance(config);
