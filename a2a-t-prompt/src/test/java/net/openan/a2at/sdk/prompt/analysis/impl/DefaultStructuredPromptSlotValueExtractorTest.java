@@ -281,6 +281,42 @@ class DefaultStructuredPromptSlotValueExtractorTest {
     }
 
     @Test
+    void buildMessagesIncludesChineseTerminologySectionFromTemplate() {
+        RecordingClient llmClient = new RecordingClient(
+                """
+                {
+                  "slots": {
+                    "site": "Site A"
+                  },
+                  "slot_errors": []
+                }
+                """);
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(
+                        scenarioCode,
+                        List.of(new PromptSlotDefinition(
+                                "site", true, "string", null, null, null, null, null, null, null))),
+                "Extract slots from the input.",
+                "Return slots as JSON.",
+                (scenarioCode, language) ->
+                        """
+                        # 任务
+                        ## 术语解释
+                        - 站点：物理网络位置。
+                        ## 参数
+                        - site：提取值。
+                        """);
+
+        extractor.extractSlots("分析站点 Site A。", "ran-energy-saving", "zh-CN");
+
+        String userMessage = llmClient.lastUserContent();
+        assertTrue(userMessage.contains("[terminology]\n## 术语解释"));
+        assertTrue(userMessage.contains("站点：物理网络位置。"));
+        assertFalse(userMessage.contains("## 参数"));
+    }
+
+    @Test
     void defaultExtractSlotsWithSchemaDelegatesToThreeArg() {
         RecordingClient llmClient = new RecordingClient(
                 """

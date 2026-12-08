@@ -142,12 +142,20 @@ public final class DefaultStructuredPromptSlotValueExtractor implements PromptSl
         if (templateText == null) {
             return "";
         }
-        String marker = "## Terminology Explanation";
-        int start = templateText.indexOf(marker);
+        int start = -1;
+        int markerLength = 0;
+        for (String marker : List.of("## Terminology Explanation", "## 术语解释")) {
+            int index = templateText.indexOf(marker);
+            if (index >= 0) {
+                start = index;
+                markerLength = marker.length();
+                break;
+            }
+        }
         if (start < 0) {
             return "";
         }
-        int nextHeader = templateText.indexOf("\n## ", start + marker.length());
+        int nextHeader = templateText.indexOf("\n## ", start + markerLength);
         String section = nextHeader < 0 ? templateText.substring(start) : templateText.substring(start, nextHeader);
         return section.strip();
     }
