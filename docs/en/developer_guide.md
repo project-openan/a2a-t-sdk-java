@@ -1803,3 +1803,101 @@ The sample configuration file provided by the SDK is `env.example`. When constru
 | `A2AT_LLM_DETAIL_LOG_ENABLED` | Whether to print the full LLM request/response payloads (no truncation), default `false`; enabling it may expose sensitive information or consume log space — use only in the DEBUG phase and keep disabled in production; timestamp/token/latency summary logs are emitted at DEBUG level on the dedicated logger `net.openan.a2at.sdk.llm.call`, see 1.6 |
 | `A2AT_NEGOTIATION_STATE_STORE_TYPE` | Negotiation state storage; currently supports `in_memory` |
 
+## 1.8 Observability Integration Layer
+
+Beyond the decorator seams, the observability modules expose integration-layer APIs for custom transports and hand-built wiring (spec §12). Module `a2a-t-observability` provides the runtime/setup core; module `a2a-t-observability-a2a` provides the a2a-java protocol decorators plus the manual call/propagation utilities. See `a2a-t-observability-a2a/README.md` for the decorator wiring and the mutual-exclusion statement against a2a-java extras.
+
+### 1.8.1 Transport-Agnostic Client Call
+
+For custom `ClientTransport` implementations that bypass the transport decorator, wrap ONE protocol call with `A2ATClientCalls.a2atClientCall(...)`; it produces the same span, attributes, parent chain and metrics as the decorator (both share `CallCore`). Use the manual try/catch/finally pattern when the error must be recorded — try-with-resources closes before `catch` can see the body exception:
+
+```java
+A2ATClientCall call = A2ATClientCalls.a2atClientCall("SendMessage")
+        .headers(outboundHeaders)      // null (default) creates a self-managed map via call.getHeaders()
+        .taskId(taskId).contextId(contextId).messageId(messageId).role(role)
+        .extensions(extensions).partsCount(partsCount).transport("JSONRPC")
+        .messageMetadata(metadata)     // feeds extension/negotiation/regex business attributes
+        .attributes(extraAttrs)        // extra span attributes appended after the standard set
+        .start();
+try {
+    // ... perform the actual protocol call carrying call.getHeaders() outbound
+} catch (Exception e) {
+    call.error(e);                     // close() then marks ERROR + recordException
+    throw e;                           // (Cancellation -> ERROR "cancelled", no exception event)
+} finally {
+    call.close();                      // idempotent; metrics still recorded without a span
+}
+```
+
+Parent chain: `headers["traceparent"]` > ambient current context > new root; an invalid traceparent falls through to ambient. Injection never overwrites an existing `traceparent` header; reusing the same headers map for the next call therefore chains the next span under the previous one — use a fresh map when you need parallel chains. Gates: master switch or `config.enabled=false` makes it a pure no-op (headers untouched, no span, no metrics); trace disabled skips span and injection but close still records metrics; span-creation failure degrades to a `null` span and the body still runs.
+
+### 1.8.2 Traceparent Continuation
+
+`A2ATSpan` continues a remote trace from a W3C traceparent, adds links, and reads its own traceparent back out:
+
+```java
+A2ATSpan span = new A2ATSpan("process", SpanKind.INTERNAL)
+        .parentTraceparent(incomingTraceparent)   // strict W3C parse; invalid falls back to ambient
+        .linkTraceparents(otherTp1, otherTp2)     // link continuation (invalid entries ignored)
+        .open();
+try {
+    // ...
+} finally {
+    span.close();
+}
+String outbound = span.traceparent();             // 00-{tid}-{sid}-{01|00}; null before open
+```
+
+Parsing accepts exactly `00-{32hex}-{16hex}-{2hex}` (wrong version or all-zero ids rejected) and is gated by the master switch. `parentTraceparent` and `context(Context)` are mutually exclusive (both set -> `IllegalArgumentException`); resolution order is traceparent > explicit context > ambient.
+
+### 1.8.3 Server Parent Resolution
+
+`A2ATRequestHandlerDecorator` resolves the entry-span parent through a four-tier chain; each tier falls through on miss/invalid/exception:
+
+1. **state headers** (v1.1 behavior): extracted from `ServerCallContext` state under the headers key (lowercase fallback probe);
+2. **state carrier**: direct hit on `A2ATRequestHandlerDecorator.PARENT_TRACEPARENT_STATE_KEY` (`a2at.parent_traceparent`), then a one-level probe over state entries whose value is a nested map;
+3. **provider**: `config.parentContextProvider.apply(context)`; the return value may be a traceparent string, `SpanContext`, or `Context` (normalized via `TracePropagation.coerceParentContext`);
+4. **ambient**: nothing found -> no `setParent` (current context).
+
+Without a configured provider the behavior is identical to v1.1. When the framework cannot fill request headers, put the inbound traceparent into the state carrier or supply a provider:
+
+```java
+A2ATObservabilityConfig config = A2ATObservabilityConfig.fromEnv().toBuilder()
+        .parentContextProvider(ctx -> ((ServerCallContext) ctx).getState()
+                .get("x-my-inbound-traceparent"))
+        .build();
+```
+
+### 1.8.4 Lifecycle and Diagnostics
+
+```java
+ObservabilitySetup.setup("http://localhost:4317", "my-agent");  // or setup(endpoint, name, protocol)
+// ... application runs ...
+boolean ok = ObservabilitySetup.flush(5);                       // flush providers built by setup (default 5s)
+ObservabilitySetup.shutdown();                                  // before exit; idempotent, never throws
+
+OtelStatus status = ObservabilitySetup.otelStatus();            // configured / reason / providerOwner
+```
+
+The `protocol` parameter (null/blank -> env chain `A2AT_EXPORTER_PROTOCOL` > `OTEL_EXPORTER_OTLP_PROTOCOL` > grpc) overrides env. `OTEL_EXPORTER_OTLP_HEADERS` (`k1=v1,k2=v2`, malformed pairs skipped) or `builder.otlpHeaders(...)` (explicit wins) is applied to all six OTLP exporter builders. `flush`/`shutdown` are safe when nothing is configured and continue past per-provider failures with a WARN; `shutdown` is idempotent and does not reset the one-shot setup flag. `otelStatus()` reports four states: OTel absent, configured (`"sdk"`), user-installed provider detected (auto-config skipped, `"user"`), not yet configured. An endpoint with missing OTLP transport dependencies keeps all signals NoOp (WARN); an explicit `A2AT_CONSOLE_EXPORTER=true` falls back to console exporters.
+
+### 1.8.5 Data Volume Control
+
+| Control | Configuration | Semantics |
+| --- | --- | --- |
+| `-event` spans | env `A2AT_EVENT_SPAN_ENABLED` (default `true`) or `builder.eventSpanEnabled(false)` | Disables only `{name}-event` spans; events still reach callbacks and their logs still fire; entry/negotiation/push spans and metrics unaffected |
+| Span filter | `builder.spanFilter((name, attrs) -> ...)` | Creation-time gate on an attribute snapshot (entry/event/negotiation/push/manual API); `false` skips span creation and header injection while business flow, logs and metrics continue; a throwing filter is treated as create (WARN) |
+| Scope allowlist | `builder.scopeAllowlist("a2at-observability", ...)` | Provider-level: a non-empty allowlist without `a2at-observability` keeps the SDK trace signal off entirely (WARN); meters/logs unaffected |
+| Sampler | `builder.sampler(Sampler.traceIdRatioBased(0.1))` | Passed through to the tracer provider built by setup (user-installed providers untouched) |
+
+### 1.8.6 Integration Utilities
+
+- **`A2ATPropagatingHttpClient`** (see the push wiring in `a2a-t-observability-a2a/README.md`): a propagating wrapper for any `A2AHttpClient`, injects `traceparent` + `a2at-task-id` immediately before each IO call without overwriting user-set headers; passes requests through untouched when OTel/trace is off. Task-id precedence: constructor `taskIdSupplier` > `TASK_ID_HOLDER` ThreadLocal > decorator pending injection. Wire it `A2ATPropagatingHttpClient(delegateClient)` -> `BasePushNotificationSender(store, propagatingClient, validator)` -> `A2ATPushSenderDecorator(sender, store, config, propagatingClient)` (4-arg ctor). Note one propagating client per sender: pending injection is instance-level state, so concurrent sends sharing one client instance may cross-attribute push headers.
+- **`A2ATA2ATClientTransportWrapper`**: a `ClientTransportWrapper` SPI implementation (`net.openan.a2at.sdk.observability.a2a.A2ATA2ATClientTransportWrapper`). Shipping `META-INF/services/org.a2aproject.sdk.client.transport.spi.ClientTransportWrapper` with that class name lets the high-level `ClientBuilder` apply the decorator automatically via `ServiceLoader` (default `priority()` 0).
+
+### 1.8.7 Semantic Attributes
+
+- Unified on both ends: entry spans carry the full `gen_ai.agent.a2a.*` six-key set (`message_id`/`role` on server too);
+- New keys: `gen_ai.agent.a2at.template.uri` (from message metadata, exact key `templateUri` first, then any lowercased key ending with `templateuri`; empty/non-string rejected) and `gen_ai.agent.a2at.negotiation.type` (mapped from the template uri containing `information-negotiation` / `target-negotiation` / `feasibility-negotiation` to INFORMATION / TARGET / FEASIBILITY); mounted on the request side of both ends (response side not mounted);
+- **attributeProvider**: `builder.attributeProvider((spanName, attrs) -> extraMap)` — invoked at span creation with a request-attribute snapshot (server: `requestAttributes` output; client: the client-call attribute snapshot); returned entries are appended to the span. No raw span is exposed (maps only); exceptions and non-Map returns are ignored with a WARN (span never lost).
+
