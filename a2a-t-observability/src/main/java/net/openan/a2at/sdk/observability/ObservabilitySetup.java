@@ -6,11 +6,17 @@ import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.exporter.otlp.http.logs.OtlpHttpLogRecordExporter;
+import io.opentelemetry.exporter.otlp.http.logs.OtlpHttpLogRecordExporterBuilder;
 import io.opentelemetry.exporter.otlp.http.metrics.OtlpHttpMetricExporter;
+import io.opentelemetry.exporter.otlp.http.metrics.OtlpHttpMetricExporterBuilder;
 import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
+import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporterBuilder;
 import io.opentelemetry.exporter.otlp.logs.OtlpGrpcLogRecordExporter;
+import io.opentelemetry.exporter.otlp.logs.OtlpGrpcLogRecordExporterBuilder;
 import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporter;
+import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporterBuilder;
 import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
+import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporterBuilder;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.OpenTelemetrySdkBuilder;
 import io.opentelemetry.sdk.logs.SdkLoggerProvider;
@@ -23,17 +29,40 @@ import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Lazy auto-config of all three signals; user-registered providers are never overridden. */
+/**
+ * Lazy auto-config of all three signals; user-registered providers are never overridden.
+ *
+ * <p>Lifecycle (spec §12.4 E3): created providers are registered in {@link #INSTALLED_PROVIDERS}
+ * for {@link #flush(int)} / {@link #shutdown()}; diagnostics via {@link #otelStatus()}.
+ */
 public final class ObservabilitySetup {
 
     private static final Logger LOG = LoggerFactory.getLogger(ObservabilitySetup.class);
     private static final AtomicBoolean CONFIGURED = new AtomicBoolean(false);
+    private static final int DEFAULT_FLUSH_TIMEOUT_SECONDS = 5;
+    private static final int SHUTDOWN_TIMEOUT_SECONDS = 5;
+    private static final String OTLP_GRPC_TRACE_CLASS =
+            "io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter";
+    private static final String OTLP_HTTP_TRACE_CLASS =
+            "io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter";
+
+    /** Providers installed by this module's auto-config (spec §12.4 E3); tests may inspect. */
+    static final List<Object> INSTALLED_PROVIDERS = new CopyOnWriteArrayList<>();
+
+    /** Test-only seam simulating OTLP exporter package absence. */
+    static @Nullable Boolean otlpPresentOverride;
 
     private ObservabilitySetup() {}
 
@@ -44,6 +73,8 @@ public final class ObservabilitySetup {
     /** Test-only: clears the configured flag (mirrors GlobalOpenTelemetry.resetForTest). */
     static void resetForTest() {
         CONFIGURED.set(false);
+        INSTALLED_PROVIDERS.clear();
+        otlpPresentOverride = null;
     }
 
     public static void ensureConfigured() {
@@ -67,12 +98,169 @@ public final class ObservabilitySetup {
         }
     }
 
+    /** setup with protocol resolved via the config chain (A2AT_EXPORTER_PROTOCOL &gt; OTEL var &gt; grpc). */
+    public static void setup(@Nullable String endpoint, @Nullable String serviceName) {
+        setup(endpoint, serviceName, null);
+    }
+
+    /** setup with an explicit protocol overriding the env chain; null/blank falls back to the chain. */
+    public static void setup(@Nullable String endpoint, @Nullable String serviceName, @Nullable String protocol) {
+        ensureConfigured(setupConfig(endpoint, serviceName, protocol));
+    }
+
+    static A2ATObservabilityConfig setupConfig(
+            @Nullable String endpoint, @Nullable String serviceName, @Nullable String protocol) {
+        return A2ATObservabilityConfig.builder()
+                .endpoint(endpoint)
+                .serviceName(serviceName)
+                .protocol(A2ATObservabilityConfig.resolveProtocol(
+                        protocol,
+                        System.getenv(A2ATObservabilityConfig.ENV_PROTOCOL),
+                        System.getenv(A2ATObservabilityConfig.ENV_OTEL_PROTOCOL)))
+                .build();
+    }
+
+    public static boolean flush() {
+        return flush(DEFAULT_FLUSH_TIMEOUT_SECONDS);
+    }
+
+    /** forceFlush on every installed provider; a single failure WARNs and does not block the rest. */
+    public static boolean flush(int timeoutSeconds) {
+        boolean allFlushed = true;
+        for (Object provider : List.copyOf(INSTALLED_PROVIDERS)) {
+            allFlushed &= flushProvider(provider, timeoutSeconds);
+        }
+        return allFlushed;
+    }
+
+    private static boolean flushProvider(Object provider, int timeoutSeconds) {
+        try {
+            if (provider instanceof SdkTracerProvider sdk) {
+                return sdk.forceFlush().join(timeoutSeconds, TimeUnit.SECONDS).isSuccess();
+            }
+            if (provider instanceof SdkMeterProvider sdk) {
+                return sdk.forceFlush().join(timeoutSeconds, TimeUnit.SECONDS).isSuccess();
+            }
+            if (provider instanceof SdkLoggerProvider sdk) {
+                return sdk.forceFlush().join(timeoutSeconds, TimeUnit.SECONDS).isSuccess();
+            }
+        } catch (RuntimeException | Error e) {
+            LOG.warn("a2at: otel provider flush failed", e);
+            return false;
+        }
+        return true;
+    }
+
+    /** Shuts down every installed provider and clears the registry; idempotent, never throws. */
+    public static void shutdown() {
+        List<Object> providers = List.copyOf(INSTALLED_PROVIDERS);
+        INSTALLED_PROVIDERS.clear();
+        for (Object provider : providers) {
+            try {
+                if (provider instanceof SdkTracerProvider sdk) {
+                    sdk.shutdown().join(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                } else if (provider instanceof SdkMeterProvider sdk) {
+                    sdk.shutdown().join(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                } else if (provider instanceof SdkLoggerProvider sdk) {
+                    sdk.shutdown().join(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                }
+            } catch (RuntimeException | Error e) {
+                LOG.warn("a2at: otel provider shutdown failed", e);
+            }
+        }
+    }
+
+    private static void register(@Nullable Object provider) {
+        if (provider != null) {
+            INSTALLED_PROVIDERS.add(provider);
+        }
+    }
+
+    public static OtelStatus otelStatus() {
+        try {
+            return statusFor(sdkPresent(), CONFIGURED.get(), GlobalOpenTelemetry.isSet());
+        } catch (NoClassDefFoundError e) {
+            return new OtelStatus(false, "opentelemetry not installed", "none");
+        }
+    }
+
+    static OtelStatus statusFor(boolean otelInstalled, boolean configured, boolean globalSet) {
+        if (!otelInstalled) {
+            return new OtelStatus(false, "opentelemetry not installed", "none");
+        }
+        if (configured) {
+            return new OtelStatus(true, "sdk auto-configured", "sdk");
+        }
+        if (globalSet) {
+            return new OtelStatus(false, "user-installed provider detected; auto-config skipped", "user");
+        }
+        return new OtelStatus(false, "not yet configured", "none");
+    }
+
+    static Map<String, String> resolveOtlpHeaders(
+            @Nullable A2ATObservabilityConfig config, @Nullable String envRaw) {
+        if (config != null && config.otlpHeaders() != null && !config.otlpHeaders().isEmpty()) {
+            return config.otlpHeaders();
+        }
+        return parseOtlpHeaders(envRaw);
+    }
+
+    /** Parses {@code k1=v1,k2=v2}; segments without '=' (or with empty key) are skipped. */
+    static Map<String, String> parseOtlpHeaders(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> parsed = new LinkedHashMap<>();
+        for (String segment : raw.split(",")) {
+            int splitAt = segment.indexOf('=');
+            if (splitAt <= 0) {
+                continue;
+            }
+            String key = segment.substring(0, splitAt).trim();
+            if (key.isEmpty()) {
+                continue;
+            }
+            parsed.put(key, segment.substring(splitAt + 1).trim());
+        }
+        return Collections.unmodifiableMap(parsed);
+    }
+
+    static boolean otlpExportersPresent(String protocol) {
+        if (otlpPresentOverride != null) {
+            return otlpPresentOverride;
+        }
+        String probe = "http/protobuf".equals(protocol) ? OTLP_HTTP_TRACE_CLASS : OTLP_GRPC_TRACE_CLASS;
+        try {
+            Class.forName(probe);
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /** Console fallback is only honored when A2AT_CONSOLE_EXPORTER is explicitly set AND truthy. */
+    static boolean explicitConsoleRequested() {
+        String raw = System.getProperty(
+                A2ATObservabilityConfig.ENV_CONSOLE_EXPORTER,
+                System.getenv(A2ATObservabilityConfig.ENV_CONSOLE_EXPORTER));
+        return raw != null && truthy(raw);
+    }
+
     private static boolean sdkAvailable() {
         try {
             Class.forName("io.opentelemetry.sdk.OpenTelemetrySdk");
             return true;
         } catch (ClassNotFoundException e) {
             LOG.warn("a2at: opentelemetry-sdk not on classpath; auto-config skipped");
+            return false;
+        }
+    }
+
+    private static boolean sdkPresent() {
+        try {
+            Class.forName("io.opentelemetry.sdk.OpenTelemetrySdk");
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
             return false;
         }
     }
@@ -118,12 +306,12 @@ public final class ObservabilitySetup {
             builder.setLoggerProvider(loggerProvider);
         }
         GlobalOpenTelemetry.set(builder.build());
-        if (exporters.console) {
-            LOG.warn("a2at: no OTLP endpoint configured; using Console exporters (dev mode)");
-        }
+        register(tracerProvider);
+        register(meterProvider);
+        register(loggerProvider);
     }
 
-    private static Resource buildResource(A2ATObservabilityConfig config) {
+    static Resource buildResource(A2ATObservabilityConfig config) {
         AttributesBuilder attributes = Attributes.builder();
         attributes.put(
                 "service.name",
@@ -138,9 +326,10 @@ public final class ObservabilitySetup {
         return Resource.getDefault().merge(Resource.create(attributes.build()));
     }
 
-    private static Exporters buildExporters(A2ATObservabilityConfig config) {
+    static Exporters buildExporters(A2ATObservabilityConfig config) {
         Exporters exporters = new Exporters();
-        if (config.endpoint() == null) {
+        String endpoint = config.endpoint();
+        if (endpoint == null) {
             boolean consoleEnabled = switchOn(A2ATObservabilityConfig.ENV_CONSOLE_EXPORTER);
             if (!consoleEnabled) {
                 LOG.info("a2at: console exporter disabled and no OTLP endpoint; signals stay no-op");
@@ -150,46 +339,84 @@ public final class ObservabilitySetup {
             exporters.metric = ConsoleExporters.metricExporter();
             exporters.log = ConsoleExporters.logRecordExporter();
             exporters.console = true;
+            LOG.warn("a2at: no OTLP endpoint configured; using Console exporters (dev mode)");
             return exporters;
         }
         exporters.console = false;
-        if ("http/protobuf".equals(config.protocol())) {
-            String base = config.endpoint().replaceAll("/$", "");
-            exporters.span = OtlpHttpSpanExporter.builder()
-                    .setEndpoint(base + "/v1/traces")
-                    .build();
-            exporters.metric = OtlpHttpMetricExporter.builder()
-                    .setEndpoint(base + "/v1/metrics")
-                    .build();
-            exporters.log = OtlpHttpLogRecordExporter.builder()
-                    .setEndpoint(base + "/v1/logs")
-                    .build();
-        } else {
-            exporters.span = OtlpGrpcSpanExporter.builder()
-                    .setEndpoint(config.endpoint())
-                    .build();
-            exporters.metric = OtlpGrpcMetricExporter.builder()
-                    .setEndpoint(config.endpoint())
-                    .build();
-            exporters.log = OtlpGrpcLogRecordExporter.builder()
-                    .setEndpoint(config.endpoint())
-                    .build();
+        exporters.headers =
+                resolveOtlpHeaders(config, System.getenv(A2ATObservabilityConfig.ENV_OTLP_HEADERS));
+        if (!otlpExportersPresent(config.protocol())) {
+            otlpUnavailable(exporters, config.protocol());
+            return exporters;
+        }
+        try {
+            if ("http/protobuf".equals(config.protocol())) {
+                String base = endpoint.replaceAll("/$", "");
+                OtlpHttpSpanExporterBuilder spanBuilder =
+                        OtlpHttpSpanExporter.builder().setEndpoint(base + "/v1/traces");
+                exporters.headers.forEach(spanBuilder::addHeader);
+                exporters.span = spanBuilder.build();
+                OtlpHttpMetricExporterBuilder metricBuilder =
+                        OtlpHttpMetricExporter.builder().setEndpoint(base + "/v1/metrics");
+                exporters.headers.forEach(metricBuilder::addHeader);
+                exporters.metric = metricBuilder.build();
+                OtlpHttpLogRecordExporterBuilder logBuilder =
+                        OtlpHttpLogRecordExporter.builder().setEndpoint(base + "/v1/logs");
+                exporters.headers.forEach(logBuilder::addHeader);
+                exporters.log = logBuilder.build();
+            } else {
+                OtlpGrpcSpanExporterBuilder spanBuilder =
+                        OtlpGrpcSpanExporter.builder().setEndpoint(endpoint);
+                exporters.headers.forEach(spanBuilder::addHeader);
+                exporters.span = spanBuilder.build();
+                OtlpGrpcMetricExporterBuilder metricBuilder =
+                        OtlpGrpcMetricExporter.builder().setEndpoint(endpoint);
+                exporters.headers.forEach(metricBuilder::addHeader);
+                exporters.metric = metricBuilder.build();
+                OtlpGrpcLogRecordExporterBuilder logBuilder =
+                        OtlpGrpcLogRecordExporter.builder().setEndpoint(endpoint);
+                exporters.headers.forEach(logBuilder::addHeader);
+                exporters.log = logBuilder.build();
+            }
+        } catch (LinkageError | RuntimeException e) {
+            LOG.debug("a2at: OTLP exporter construction failed; applying console-misconfig protection", e);
+            exporters.span = null;
+            exporters.metric = null;
+            exporters.log = null;
+            otlpUnavailable(exporters, config.protocol());
         }
         return exporters;
     }
 
-    private static boolean switchOn(String key) {
-        String raw = System.getProperty(key, System.getenv(key));
-        if (raw == null) {
-            return true;
+    private static void otlpUnavailable(Exporters exporters, String protocol) {
+        if (explicitConsoleRequested()) {
+            exporters.span = ConsoleExporters.spanExporter();
+            exporters.metric = ConsoleExporters.metricExporter();
+            exporters.log = ConsoleExporters.logRecordExporter();
+            exporters.console = true;
+            LOG.warn(
+                    "a2at: OTLP {} exporter package unavailable; using Console exporters (A2AT_CONSOLE_EXPORTER)",
+                    protocol);
+            return;
         }
-        return switch (raw.trim().toLowerCase(java.util.Locale.ROOT)) {
+        LOG.warn(
+                "a2at: OTLP {} exporter package unavailable; signals stay NoOp; set A2AT_CONSOLE_EXPORTER=true for dev console fallback",
+                protocol);
+    }
+
+    private static boolean truthy(String raw) {
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
             case "1", "true", "yes", "on" -> true;
             default -> false;
         };
     }
 
-    private static final class Exporters {
+    private static boolean switchOn(String key) {
+        String raw = System.getProperty(key, System.getenv(key));
+        return raw == null || truthy(raw);
+    }
+
+    static final class Exporters {
         @Nullable
         SpanExporter span;
 
@@ -198,6 +425,8 @@ public final class ObservabilitySetup {
 
         @Nullable
         LogRecordExporter log;
+
+        Map<String, String> headers = Map.of();
 
         boolean console;
     }

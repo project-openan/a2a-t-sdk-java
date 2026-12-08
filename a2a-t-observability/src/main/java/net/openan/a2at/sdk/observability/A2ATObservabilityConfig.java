@@ -1,5 +1,7 @@
 package net.openan.a2at.sdk.observability;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -32,6 +34,8 @@ public record A2ATObservabilityConfig(
     public static final String ENV_LOG = "A2AT_LOG_ENABLED";
     public static final String ENV_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT";
     public static final String ENV_PROTOCOL = "A2AT_EXPORTER_PROTOCOL";
+    public static final String ENV_OTEL_PROTOCOL = "OTEL_EXPORTER_OTLP_PROTOCOL";
+    public static final String ENV_OTLP_HEADERS = "OTEL_EXPORTER_OTLP_HEADERS";
     public static final String ENV_SERVICE_NAME = "A2AT_SERVICE_NAME";
     public static final String ENV_OTEL_SERVICE_NAME = "OTEL_SERVICE_NAME";
     public static final String ENV_AGENT_ROLE = "A2AT_AGENT_ROLE";
@@ -55,7 +59,7 @@ public record A2ATObservabilityConfig(
         b.metricEnabled = bool(values, ENV_METRIC, true);
         b.logEnabled = bool(values, ENV_LOG, true);
         b.endpoint = str(values, ENV_ENDPOINT);
-        b.protocol = normalizeProtocol(str(values, ENV_PROTOCOL));
+        b.protocol = resolveProtocol(null, str(values, ENV_PROTOCOL), str(values, ENV_OTEL_PROTOCOL));
         String fromSdkKey = str(values, ENV_SERVICE_NAME);
         b.serviceName = fromSdkKey != null ? fromSdkKey : str(values, ENV_OTEL_SERVICE_NAME);
         b.payloadLogEnabled = bool(values, ENV_PAYLOAD_LOG_ENABLED, false);
@@ -101,6 +105,25 @@ public record A2ATObservabilityConfig(
             return "http/protobuf";
         }
         LOG.warn("a2at: invalid exporter protocol {}; falling back to grpc", raw);
+        return DEFAULT_PROTOCOL;
+    }
+
+    /**
+     * Protocol resolution chain (spec 搂12.4 E2): explicit parameter &gt; A2AT_EXPORTER_PROTOCOL &gt;
+     * OTEL_EXPORTER_OTLP_PROTOCOL &gt; grpc. Blank/unset candidates are skipped; invalid values
+     * normalize back to grpc.
+     */
+    static String resolveProtocol(
+            @Nullable String explicit, @Nullable String a2atRaw, @Nullable String otelRaw) {
+        if (explicit != null && !explicit.isBlank()) {
+            return normalizeProtocol(explicit);
+        }
+        if (a2atRaw != null && !a2atRaw.isBlank()) {
+            return normalizeProtocol(a2atRaw);
+        }
+        if (otelRaw != null && !otelRaw.isBlank()) {
+            return normalizeProtocol(otelRaw);
+        }
         return DEFAULT_PROTOCOL;
     }
 

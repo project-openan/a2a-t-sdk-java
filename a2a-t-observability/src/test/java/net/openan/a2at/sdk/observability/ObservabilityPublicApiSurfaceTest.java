@@ -42,6 +42,7 @@ class ObservabilityPublicApiSurfaceTest {
             "ObservabilityLogs.java",
             "ConsoleExporters.java",
             "ObservabilitySetup.java",
+            "OtelStatus.java",
             "SdkOperationSpans.java");
 
     private static final Set<String> A2A_PACKAGE_SOURCES = Set.of(
@@ -57,6 +58,7 @@ class ObservabilityPublicApiSurfaceTest {
             "A2ATRequestHandlerDecorator.java",
             "A2ATAgentExecutorDecorator.java",
             "A2ATPushSenderDecorator.java",
+            "A2ATPropagatingHttpClient.java",
             "A2ATA2ATClientTransportWrapper.java");
 
     @Test

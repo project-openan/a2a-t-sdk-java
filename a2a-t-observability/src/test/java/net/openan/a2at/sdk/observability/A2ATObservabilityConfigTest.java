@@ -2,8 +2,11 @@ package net.openan.a2at.sdk.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -58,5 +61,52 @@ class A2ATObservabilityConfigTest {
                         .build();
         assertEquals("explicit", config.serviceName());
         assertEquals("", config.taskTypeRegex());
+    }
+
+    @Test
+    void otlpHeadersOnlyViaBuilderNeverFromEnv() {
+        assertNull(A2ATObservabilityConfig.fromEnv().otlpHeaders());
+        A2ATObservabilityConfig explicit = A2ATObservabilityConfig.builder()
+                .otlpHeaders(Map.of("authorization", "Bearer token", "x-tenant", "acme"))
+                .build();
+        assertEquals(Map.of("authorization", "Bearer token", "x-tenant", "acme"), explicit.otlpHeaders());
+        assertEquals(explicit.otlpHeaders(), explicit.toBuilder().build().otlpHeaders());
+    }
+
+    @Test
+    void otlpHeadersBuilderDefendsAgainstMutation() {
+        Map<String, String> mutable = new LinkedHashMap<>();
+        mutable.put("k", "v");
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().otlpHeaders(mutable).build();
+        mutable.put("injected", "nope");
+        assertEquals(Map.of("k", "v"), config.otlpHeaders());
+        assertThrows(UnsupportedOperationException.class, () -> config.otlpHeaders().put("x", "y"));
+    }
+
+    @Test
+    void protocolChainFallsBackToOtelVariable() {
+        assertEquals(
+                "http/protobuf",
+                A2ATObservabilityConfig.fromMap(Map.of("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"))
+                        .protocol());
+    }
+
+    @Test
+    void protocolChainA2ATKeyBeatsOtelVariable() {
+        assertEquals(
+                "grpc",
+                A2ATObservabilityConfig.fromMap(Map.of(
+                                "A2AT_EXPORTER_PROTOCOL", "grpc",
+                                "OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"))
+                        .protocol());
+    }
+
+    @Test
+    void resolveProtocolExplicitBeatsA2ATBeatsOtel() {
+        assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol(null, null, null));
+        assertEquals("http/protobuf", A2ATObservabilityConfig.resolveProtocol(null, null, "http/protobuf"));
+        assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol(null, "grpc", "http/protobuf"));
+        assertEquals("http/protobuf", A2ATObservabilityConfig.resolveProtocol(" http/protobuf ", "grpc", null));
+        assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol("udp", null, null));
     }
 }
