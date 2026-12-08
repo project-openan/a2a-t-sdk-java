@@ -169,40 +169,64 @@ public final class A2AJavaAttributeExtractors {
             return;
         }
         try {
-            span.setAttribute(A2AJavaAttributes.OP_STREAMING_EVENT, event.kind());
+            eventAttributes(event).forEach((key, value) -> span.setAttribute(key, String.valueOf(value)));
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to apply a2a event attributes", e);
+        }
+    }
+
+    /**
+     * Map-shaped mirror of {@link #applyEventAttributes}: {@code gen_ai.agent.a2a.streaming.event}
+     * kind plus per-type task id / status state keys. Feeds the spanFilter attribute snapshot for
+     * {@code -event} span gating (spec §12.5).
+     */
+    public static Map<String, Object> eventAttributes(@Nullable StreamingEventKind event) {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        if (event == null) {
+            return attrs;
+        }
+        try {
+            attrs.put(A2AJavaAttributes.OP_STREAMING_EVENT, event.kind());
             switch (event.kind()) {
                 case "statusUpdate" -> {
                     if (event instanceof TaskStatusUpdateEvent statusUpdate) {
                         TaskState state = statusUpdate.status() != null ? statusUpdate.status().state() : null;
                         if (state != null) {
-                            span.setAttribute(A2AJavaAttributes.OP_TASK_STATUS_STATE, state.name());
+                            attrs.put(A2AJavaAttributes.OP_TASK_STATUS_STATE, state.name());
                         }
-                        setIfNotNull(span, A2AJavaAttributes.OP_TASK_ID, statusUpdate.taskId());
+                        setIfPresent(attrs, A2AJavaAttributes.OP_TASK_ID, statusUpdate.taskId());
                     }
                 }
                 case "task" -> {
                     if (event instanceof Task task) {
                         TaskState state = task.status() != null ? task.status().state() : null;
                         if (state != null) {
-                            span.setAttribute(A2AJavaAttributes.OP_TASK_STATUS_STATE, state.name());
+                            attrs.put(A2AJavaAttributes.OP_TASK_STATUS_STATE, state.name());
                         }
-                        setIfNotNull(span, A2AJavaAttributes.OP_TASK_ID, task.id());
+                        setIfPresent(attrs, A2AJavaAttributes.OP_TASK_ID, task.id());
                     }
                 }
                 case "artifactUpdate" -> {
                     if (event instanceof TaskArtifactUpdateEvent artifactUpdate) {
-                        setIfNotNull(span, A2AJavaAttributes.OP_TASK_ID, artifactUpdate.taskId());
+                        setIfPresent(attrs, A2AJavaAttributes.OP_TASK_ID, artifactUpdate.taskId());
                     }
                 }
                 case "message" -> {
                     if (event instanceof Message message) {
-                        setIfNotNull(span, A2AJavaAttributes.OP_TASK_ID, message.taskId());
+                        setIfPresent(attrs, A2AJavaAttributes.OP_TASK_ID, message.taskId());
                     }
                 }
                 default -> { }
             }
         } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to apply a2a event attributes", e);
+            LOG.warn("a2at: failed to extract a2a event attributes", e);
+        }
+        return attrs;
+    }
+
+    private static void setIfPresent(Map<String, Object> attrs, String key, @Nullable String value) {
+        if (value != null) {
+            attrs.put(key, value);
         }
     }
 

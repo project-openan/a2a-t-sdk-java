@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
@@ -16,7 +19,9 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Flow;
@@ -36,12 +41,15 @@ import org.a2aproject.sdk.spec.TaskStatusUpdateEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 class A2ATRequestHandlerDecoratorTest {
 
     private InMemorySpanExporter exporter;
     private SdkTracerProvider provider;
     private InMemoryMetricReader metricReader;
+    private ListAppender<ILoggingEvent> logAppender;
+    private Logger a2aLogger;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -56,10 +64,16 @@ class A2ATRequestHandlerDecoratorTest {
         Field instruments = A2AHistograms.class.getDeclaredField("INSTRUMENTS");
         instruments.setAccessible(true);
         ((ConcurrentMap<?, ?>) instruments.get(null)).clear();
+        a2aLogger = (Logger) LoggerFactory.getLogger("net.openan.a2at.sdk.observability");
+        logAppender = new ListAppender<>();
+        logAppender.start();
+        a2aLogger.addAppender(logAppender);
+        a2aLogger.setLevel(ch.qos.logback.classic.Level.DEBUG);
     }
 
     @AfterEach
     void tearDown() {
+        a2aLogger.detachAppender(logAppender);
         provider.close();
         GlobalOpenTelemetry.resetForTest();
     }
@@ -232,5 +246,129 @@ class A2ATRequestHandlerDecoratorTest {
                 .findFirst().orElseThrow();
         assertEquals("Negotiation-T", eventSpan.getAttributes().get(AttributeKey.stringKey(
                 A2ATAttributes.ATTR_EXTENSION_NAME)));
+    }
+
+    @Test
+    void eventSpanDisabledSkipsServerEventSpansButKeepsEntryEndAndLogs() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().eventSpanEnabled(false).build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(new ScriptedHandler(), config);
+        decorator.onMessageSendStream(params(), contextWithHeaders(Map.of())).subscribe(drainingSubscriber());
+
+        assertEquals(0, exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().endsWith("-event")).count());
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendStreamingMessage")).findFirst().orElse(null));
+        assertEquals(io.opentelemetry.api.trace.StatusCode.OK, exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendStreamingMessage-end")).findFirst().orElseThrow()
+                .getStatus().getStatusCode());
+        assertTrue(logAppender.list.stream().anyMatch(e ->
+                        e.getFormattedMessage().contains("task.status_changed")),
+                "event logs must still fire when event spans are disabled");
+    }
+
+    @Test
+    void spanFilterDropsServerEntrySpanButBusinessFlowContinues() throws Exception {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> false)
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(new ScriptedHandler(), config);
+        org.a2aproject.sdk.spec.EventKind result =
+                decorator.onMessageSend(paramsWithIds("t-drop-1"), contextWithHeaders(Map.of()));
+
+        assertNotNull(result);
+        assertTrue(exporter.getFinishedSpanItems().stream().noneMatch(d -> d.getName().equals("SendMessage")));
+        assertNull(A2ATRequestHandlerDecorator.findRecord("t-drop-1", "c-9"),
+                "dropped entry span must not enter the executor registry");
+    }
+
+    @Test
+    void spanFilterReceivesServerOperationAndAttributeSnapshot() {
+        List<String> names = new ArrayList<>();
+        List<Map<String, Object>> snapshots = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> {
+                    names.add(name);
+                    snapshots.add(attrs);
+                    return true;
+                })
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(
+                new ScriptedHandler(), config);
+        decorator.onMessageSend(paramsWithIds("t-8"), contextWithHeaders(Map.of()));
+
+        assertEquals("SendMessage", names.get(0));
+        Map<String, Object> snapshot = snapshots.get(0);
+        assertEquals("SendMessage", snapshot.get(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME));
+        assertEquals("t-8", snapshot.get(A2ATAttributes.ATTR_TASK_ID));
+        assertEquals("c-9", snapshot.get(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID));
+    }
+
+    @Test
+    void spanFilterExceptionStillCreatesServerSpans() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> {
+                    throw new IllegalStateException("bad filter");
+                })
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(new ScriptedHandler(), config);
+        decorator.onMessageSend(params(), contextWithHeaders(Map.of()));
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElse(null));
+    }
+
+    @Test
+    void spanFilterDropsServerNegotiationSpan() {
+        Message negotiationMessage = Message.builder()
+                .parts(java.util.List.of(new org.a2aproject.sdk.spec.TextPart("negotiate")))
+                .messageId("m-2").taskId("t-1").contextId("c-1")
+                .role(Message.Role.ROLE_AGENT)
+                .metadata(Map.of(
+                        "https://projects.tmforum.org/a2aproject/telecommunication/extensions/Negotiation-T",
+                        Map.of(),
+                        "negotiationContext", Map.of("id", "n-1", "round", 1, "performative", "ACCEPT")))
+                .build();
+        RequestHandler delegate = new ScriptedHandler() {
+            @Override
+            public org.a2aproject.sdk.spec.EventKind onMessageSend(MessageSendParams params, ServerCallContext ctx) {
+                return negotiationMessage;
+            }
+        };
+        A2ATObservabilityConfig dropping = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> !name.endsWith("-negotiation"))
+                .build();
+        new A2ATRequestHandlerDecorator(delegate, dropping)
+                .onMessageSend(params(), contextWithHeaders(Map.of()));
+        assertEquals(0, exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage-negotiation")).count());
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage")).findFirst().orElse(null));
+        assertTrue(logAppender.list.stream().anyMatch(e ->
+                        e.getFormattedMessage().contains("negotiation.message")),
+                "spanFilter gates span creation only; the negotiation log still fires");
+
+        exporter.reset();
+        new A2ATRequestHandlerDecorator(delegate, A2ATObservabilityConfig.fromEnv())
+                .onMessageSend(params(), contextWithHeaders(Map.of()));
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendMessage-negotiation")).findFirst().orElse(null));
+    }
+
+    @Test
+    void spanFilterDropsServerEventSpansIndependently() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> !name.endsWith("-event"))
+                .build();
+        A2ATRequestHandlerDecorator decorator = new A2ATRequestHandlerDecorator(new ScriptedHandler(), config);
+        decorator.onMessageSendStream(params(), contextWithHeaders(Map.of())).subscribe(drainingSubscriber());
+
+        assertEquals(0, exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().endsWith("-event")).count());
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendStreamingMessage")).findFirst().orElse(null));
+        assertNotNull(exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendStreamingMessage-end")).findFirst().orElse(null));
+        assertTrue(logAppender.list.stream().anyMatch(e ->
+                        e.getFormattedMessage().contains("task.status_changed")),
+                "spanFilter must not gate event logs");
     }
 }

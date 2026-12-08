@@ -4,6 +4,7 @@ import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
 import io.opentelemetry.api.trace.StatusCode;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -69,51 +70,66 @@ public final class CallCore {
     public static void writeClientCallAttributes(SpanBuilder span, ClientCallFields fields,
             @Nullable Map<String, Object> extra) {
         try {
-            span.setAttribute(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, fields.operation());
-            span.setAttribute(A2AJavaAttributes.OP_OPERATION_NAME, fields.operation());
+            clientCallAttributeSnapshot(fields, extra)
+                    .forEach((key, value) -> setAttribute(span, key, value));
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to write client call attributes", e);
+        }
+    }
+
+    /**
+     * Map-shaped mirror of {@link #writeClientCallAttributes} with identical keys and values;
+     * feeds the spanFilter attribute snapshot for the manual client call (spec §12.1/§12.5).
+     * Extraction failures WARN and return the attributes gathered so far (incremental semantics).
+     */
+    public static Map<String, Object> clientCallAttributeSnapshot(ClientCallFields fields,
+            @Nullable Map<String, Object> extra) {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        try {
+            attrs.put(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, fields.operation());
+            attrs.put(A2AJavaAttributes.OP_OPERATION_NAME, fields.operation());
             if (hasText(fields.taskId())) {
-                span.setAttribute(A2AJavaAttributes.OP_TASK_ID, fields.taskId());
-                span.setAttribute(A2ATAttributes.ATTR_TASK_ID, fields.taskId());
+                attrs.put(A2AJavaAttributes.OP_TASK_ID, fields.taskId());
+                attrs.put(A2ATAttributes.ATTR_TASK_ID, fields.taskId());
             }
             if (hasText(fields.contextId())) {
-                span.setAttribute(A2AJavaAttributes.OP_CONTEXT_ID, fields.contextId());
-                span.setAttribute(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID, fields.contextId());
+                attrs.put(A2AJavaAttributes.OP_CONTEXT_ID, fields.contextId());
+                attrs.put(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID, fields.contextId());
             }
             if (hasText(fields.messageId())) {
-                span.setAttribute(A2AJavaAttributes.OP_MESSAGE_ID, fields.messageId());
+                attrs.put(A2AJavaAttributes.OP_MESSAGE_ID, fields.messageId());
             }
             if (hasText(fields.role())) {
-                span.setAttribute(A2AJavaAttributes.OP_ROLE, fields.role());
+                attrs.put(A2AJavaAttributes.OP_ROLE, fields.role());
             }
             if (fields.extensions() != null && !fields.extensions().isEmpty()) {
-                span.setAttribute(A2AJavaAttributes.OP_EXTENSIONS, fields.extensions().stream()
+                attrs.put(A2AJavaAttributes.OP_EXTENSIONS, fields.extensions().stream()
                         .map(String::valueOf).collect(Collectors.joining(",")));
             }
             if (fields.partsCount() != null) {
-                span.setAttribute(A2AJavaAttributes.OP_PARTS_NUMBER, fields.partsCount());
+                attrs.put(A2AJavaAttributes.OP_PARTS_NUMBER, fields.partsCount());
             }
             if (hasText(fields.transport())) {
-                span.setAttribute(A2AJavaAttributes.OP_TRANSPORT, fields.transport());
+                attrs.put(A2AJavaAttributes.OP_TRANSPORT, fields.transport());
             }
             Map<String, Object> metadata = fields.messageMetadata();
             if (metadata != null && !metadata.isEmpty()) {
                 String extension = AttributeExtractors.extensionNameFromMetadata(metadata);
                 if (extension != null) {
-                    span.setAttribute(A2ATAttributes.ATTR_EXTENSION_NAME, extension);
+                    attrs.put(A2ATAttributes.ATTR_EXTENSION_NAME, extension);
                 }
-                AttributeExtractors.negotiationAttributes(metadata)
-                        .forEach((key, value) -> setAttribute(span, key, value));
+                attrs.putAll(AttributeExtractors.negotiationAttributes(metadata));
                 if (fields.config() != null) {
-                    AttributeExtractors.regexAttributes(metadata, fields.config())
-                            .forEach((key, value) -> setAttribute(span, key, value));
+                    attrs.putAll(AttributeExtractors.regexAttributes(metadata, fields.config()));
                 }
             }
             if (extra != null) {
-                extra.forEach((key, value) -> setAttribute(span, key, value));
+                attrs.putAll(extra);
             }
         } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to write client call attributes", e);
+            LOG.warn("a2at: failed to snapshot client call attributes", e);
         }
+        return attrs;
     }
 
     /**

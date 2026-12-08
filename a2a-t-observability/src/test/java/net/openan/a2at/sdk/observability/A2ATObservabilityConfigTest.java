@@ -2,11 +2,16 @@ package net.openan.a2at.sdk.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.opentelemetry.sdk.trace.samplers.Sampler;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -108,5 +113,74 @@ class A2ATObservabilityConfigTest {
         assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol(null, "grpc", "http/protobuf"));
         assertEquals("http/protobuf", A2ATObservabilityConfig.resolveProtocol(" http/protobuf ", "grpc", null));
         assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol("udp", null, null));
+    }
+
+    @Test
+    void eventSpanEnabledDefaultsTrueAndEnvCanDisableIt() {
+        assertTrue(A2ATObservabilityConfig.fromEnv().eventSpanEnabled());
+        assertFalse(A2ATObservabilityConfig.fromMap(Map.of(
+                A2ATObservabilityConfig.ENV_EVENT_SPAN_ENABLED, "false")).eventSpanEnabled());
+        assertTrue(A2ATObservabilityConfig.fromMap(Map.of(
+                A2ATObservabilityConfig.ENV_EVENT_SPAN_ENABLED, "true")).eventSpanEnabled());
+        assertFalse(A2ATObservabilityConfig.fromMap(Map.of(
+                A2ATObservabilityConfig.ENV_EVENT_SPAN_ENABLED, "false")).toBuilder().build()
+                .eventSpanEnabled());
+    }
+
+    @Test
+    void invokeSpanFilterDefaultsToCreateWhenAbsent() {
+        assertTrue(A2ATObservabilityConfig.fromEnv().invokeSpanFilter("SendMessage", Map.of("k", "v")));
+        assertTrue(A2ATObservabilityConfig.fromEnv().invokeSpanFilter("SendMessage", null));
+    }
+
+    @Test
+    void invokeSpanFilterReceivesOperationAndDefensiveSnapshot() {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("k", "v");
+        List<String> names = new ArrayList<>();
+        List<Map<String, Object>> seen = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, snapshot) -> {
+                    names.add(name);
+                    seen.add(snapshot);
+                    return false;
+                })
+                .build();
+        assertFalse(config.invokeSpanFilter("SendMessage", attrs));
+        assertEquals("SendMessage", names.get(0));
+        assertEquals(1, seen.size());
+        assertNotSame(attrs, seen.get(0));
+        assertEquals(Map.of("k", "v"), seen.get(0));
+        attrs.put("injected", "nope");
+        assertEquals(Map.of("k", "v"), seen.get(0));
+    }
+
+    @Test
+    void invokeSpanFilterExceptionDefaultsToCreate() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> {
+                    throw new IllegalStateException("boom");
+                })
+                .build();
+        assertTrue(config.invokeSpanFilter("SendMessage", Map.of()));
+        assertTrue(config.invokeSpanFilter("SendMessage", null));
+    }
+
+    @Test
+    void scopeAllowlistAndSamplerBuildersCarryThroughDefensively() {
+        List<String> mutable = new ArrayList<>(List.of("a2at-observability"));
+        Sampler sampler = Sampler.alwaysOff();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .scopeAllowlist(mutable)
+                .sampler(sampler)
+                .build();
+        assertEquals(List.of("a2at-observability"), config.scopeAllowlist());
+        assertSame(sampler, config.sampler());
+        mutable.add("nope");
+        assertEquals(List.of("a2at-observability"), config.scopeAllowlist());
+        assertThrows(UnsupportedOperationException.class, () -> config.scopeAllowlist().add("x"));
+        assertNull(A2ATObservabilityConfig.fromEnv().scopeAllowlist());
+        assertNull(A2ATObservabilityConfig.fromEnv().sampler());
+        assertNull(A2ATObservabilityConfig.fromEnv().spanFilter());
     }
 }

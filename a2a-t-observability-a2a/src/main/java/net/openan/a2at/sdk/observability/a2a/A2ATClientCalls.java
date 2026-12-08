@@ -152,22 +152,25 @@ public final class A2ATClientCalls {
             Scope scope = null;
             if (ObservabilityRuntime.isTraceEnabled() && resolved.traceEnabled()) {
                 try {
-                    // span_filter snapshot gate (spec §12.5): config.spanFilter lands with the
-                    // Task 6/7 config batch; until then the gate passes through unconditionally.
-                    SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(operation)
-                            .setSpanKind(SpanKind.CLIENT);
-                    Context parent = TracePropagation.contextFromTraceparent(
-                            carrier.get(TracePropagation.TRACEPARENT_HEADER));
-                    if (parent != null) {
-                        builder.setParent(parent);
-                    } // else: ambient current context; an empty ambient resolves to a new root
-                    CallCore.writeClientCallAttributes(builder,
-                            new CallCore.ClientCallFields(operation, taskId, contextId, messageId, role,
-                                    extensions, partsCount, transport, messageMetadata, resolved),
-                            attributes);
-                    span = builder.startSpan();
-                    CallCore.injectTraceparentFromSpan(carrier, span);
-                    scope = span.makeCurrent();
+                    CallCore.ClientCallFields fields = new CallCore.ClientCallFields(operation, taskId, contextId,
+                            messageId, role, extensions, partsCount, transport, messageMetadata, resolved);
+                    // span_filter snapshot gate (spec §12.5): a dropped call span skips span
+                    // creation and header injection; the body and close() keep working and
+                    // metrics still record.
+                    if (resolved.invokeSpanFilter(operation,
+                            CallCore.clientCallAttributeSnapshot(fields, attributes))) {
+                        SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(operation)
+                                .setSpanKind(SpanKind.CLIENT);
+                        Context parent = TracePropagation.contextFromTraceparent(
+                                carrier.get(TracePropagation.TRACEPARENT_HEADER));
+                        if (parent != null) {
+                            builder.setParent(parent);
+                        } // else: ambient current context; an empty ambient resolves to a new root
+                        CallCore.writeClientCallAttributes(builder, fields, attributes);
+                        span = builder.startSpan();
+                        CallCore.injectTraceparentFromSpan(carrier, span);
+                        scope = span.makeCurrent();
+                    }
                 } catch (RuntimeException e) {
                     LOG.warn("a2at: failed to start client call span {}", operation, e);
                     span = null;

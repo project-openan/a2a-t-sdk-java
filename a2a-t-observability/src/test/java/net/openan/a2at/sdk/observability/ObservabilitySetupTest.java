@@ -2,15 +2,22 @@ package net.openan.a2at.sdk.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
+import io.opentelemetry.sdk.trace.samplers.SamplingDecision;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -331,5 +338,64 @@ class ObservabilitySetupTest {
         span.end();
         NegotiationMetrics.reportRounds("negotiation", "accept", 2);
         assertTrue(ObservabilitySetup.INSTALLED_PROVIDERS.isEmpty());
+    }
+
+    private static SamplingDecision sample(Sampler sampler, String scopeName) {
+        return sampler.shouldSample(Context.root(), scopeName, "SendMessage", SpanKind.CLIENT,
+                Attributes.empty(), List.of()).getDecision();
+    }
+
+    @Test
+    void resolveSamplerReturnsNullWhenNeitherScopeNorSamplerConfigured() {
+        assertNull(ObservabilitySetup.resolveSampler(A2ATObservabilityConfig.fromEnv()));
+    }
+
+    @Test
+    void resolveSamplerPassesUserSamplerThroughUnwrapped() {
+        Sampler sampler = Sampler.alwaysOff();
+        assertSame(sampler, ObservabilitySetup.resolveSampler(
+                A2ATObservabilityConfig.builder().sampler(sampler).build()));
+    }
+
+    @Test
+    void resolveSamplerWrapsAllowlistDelegatingOnHitAndDroppingOnMiss() {
+        Sampler sampler = ObservabilitySetup.resolveSampler(
+                A2ATObservabilityConfig.builder().scopeAllowlist(List.of("a2at-observability")).build());
+        assertInstanceOf(ObservabilitySetup.ScopeAllowlistSampler.class, sampler);
+        assertEquals(SamplingDecision.RECORD_AND_SAMPLE, sample(sampler, "a2at-observability"));
+        assertEquals(SamplingDecision.DROP, sample(sampler, "other-scope"));
+    }
+
+    @Test
+    void resolveSamplerComposesAllowlistWithUserSampler() {
+        Sampler sampler = ObservabilitySetup.resolveSampler(A2ATObservabilityConfig.builder()
+                .scopeAllowlist(List.of("a2at-observability"))
+                .sampler(Sampler.alwaysOff())
+                .build());
+        assertEquals(SamplingDecision.DROP, sample(sampler, "a2at-observability"));
+        assertEquals(SamplingDecision.DROP, sample(sampler, "other-scope"));
+    }
+
+    @Test
+    void setupAppliesUserSamplerToEndToEnd() {
+        ObservabilitySetup.ensureConfigured(A2ATObservabilityConfig.builder()
+                .sampler(Sampler.alwaysOff())
+                .build());
+        assertTrue(ObservabilitySetup.isConfigured());
+        Span span = GlobalOpenTelemetry.getTracer("t").spanBuilder("s").startSpan();
+        assertFalse(span.isRecording());
+        span.end();
+    }
+
+    @Test
+    void setupAppliesScopeAllowlistSamplerToEndToEnd() {
+        ObservabilitySetup.ensureConfigured(A2ATObservabilityConfig.builder()
+                .scopeAllowlist(List.of("a2at-observability"))
+                .sampler(Sampler.alwaysOff())
+                .build());
+        assertTrue(ObservabilitySetup.isConfigured());
+        Span span = ObservabilityRuntime.tracer().spanBuilder("s").startSpan();
+        assertFalse(span.isRecording());
+        span.end();
     }
 }

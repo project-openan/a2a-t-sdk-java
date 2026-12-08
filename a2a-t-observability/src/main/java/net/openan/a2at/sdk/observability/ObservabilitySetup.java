@@ -3,7 +3,9 @@ package net.openan.a2at.sdk.observability;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.exporter.otlp.http.logs.OtlpHttpLogRecordExporter;
 import io.opentelemetry.exporter.otlp.http.logs.OtlpHttpLogRecordExporterBuilder;
@@ -27,13 +29,18 @@ import io.opentelemetry.sdk.metrics.export.MetricExporter;
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
 import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.SdkTracerProviderBuilder;
+import io.opentelemetry.sdk.trace.data.LinkData;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
+import io.opentelemetry.sdk.trace.samplers.SamplingResult;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -272,8 +279,12 @@ public final class ObservabilitySetup {
         SdkMeterProvider meterProvider = null;
         SdkLoggerProvider loggerProvider = null;
         if (exporters.span != null && config.traceEnabled() && ObservabilityRuntime.isTraceEnabled()) {
-            tracerProvider = SdkTracerProvider.builder()
-                    .setResource(resource)
+            SdkTracerProviderBuilder tracerBuilder = SdkTracerProvider.builder().setResource(resource);
+            Sampler sampler = resolveSampler(config);
+            if (sampler != null) {
+                tracerBuilder.setSampler(sampler);
+            }
+            tracerProvider = tracerBuilder
                     .addSpanProcessor(BatchSpanProcessor.builder(exporters.span)
                             .setExporterTimeout(2, TimeUnit.SECONDS)
                             .build())
@@ -309,6 +320,57 @@ public final class ObservabilitySetup {
         register(tracerProvider);
         register(meterProvider);
         register(loggerProvider);
+    }
+
+    /**
+     * Effective sampler for the SDK-installed tracer provider (spec §12.5): the user sampler wins
+     * over the SDK default; a non-empty {@code scopeAllowlist} wraps the effective sampler so spans
+     * from scopes outside the allowlist are dropped before it is consulted. {@code null} keeps the
+     * SDK default.
+     */
+    static @Nullable Sampler resolveSampler(A2ATObservabilityConfig config) {
+        Sampler user = config.sampler();
+        List<String> allowlist = config.scopeAllowlist();
+        if (allowlist == null || allowlist.isEmpty()) {
+            return user;
+        }
+        return new ScopeAllowlistSampler(allowlist, user != null ? user : Sampler.alwaysOn());
+    }
+
+    /**
+     * Scope-allowlist sampler wrapper (spec §12.5): {@code shouldSample} checks the instrumentation
+     * scope name passed to the sampler against the allowlist — scopes not listed are dropped
+     * outright, listed scopes delegate to the wrapped (user or always-on) sampler.
+     */
+    static final class ScopeAllowlistSampler implements Sampler {
+
+        private final Set<String> allowlist;
+        private final Sampler delegate;
+
+        ScopeAllowlistSampler(List<String> allowlist, Sampler delegate) {
+            this.allowlist = Set.copyOf(allowlist);
+            this.delegate = delegate;
+        }
+
+        @Override
+        public SamplingResult shouldSample(
+                Context parentContext,
+                String instrumentScopeName,
+                String spanName,
+                SpanKind spanKind,
+                Attributes attributes,
+                List<LinkData> parentLinks) {
+            if (!allowlist.contains(instrumentScopeName)) {
+                return SamplingResult.drop();
+            }
+            return delegate.shouldSample(
+                    parentContext, instrumentScopeName, spanName, spanKind, attributes, parentLinks);
+        }
+
+        @Override
+        public String getDescription() {
+            return "a2at:scope-allowlist" + allowlist + "->" + delegate.getDescription();
+        }
     }
 
     static Resource buildResource(A2ATObservabilityConfig config) {

@@ -409,4 +409,45 @@ class A2ATClientCallsTest {
         assertTrue(GlobalOpenTelemetry.isSet());
         assertEquals(0, exporter.getFinishedSpanItems().size());
     }
+
+    @Test
+    void spanFilterDropSkipsSpanAndInjectionButMetricsStillRecord() {
+        installSdk();
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("https://projects.tmforum.org/a2aproject/telecommunication/extensions/Negotiation-T", Map.of());
+        metadata.put("negotiationContext", Map.of("id", "n-1", "round", 1, "performative", "ACCEPT"));
+        List<String> names = new java.util.ArrayList<>();
+        List<Map<String, Object>> snapshots = new java.util.ArrayList<>();
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("x-custom", "v");
+
+        A2ATClientCall call = A2ATClientCalls.a2atClientCall("SendMessage")
+                .headers(headers)
+                .taskId("t-1")
+                .contextId("c-1")
+                .messageMetadata(metadata)
+                .config(A2ATObservabilityConfig.builder()
+                        .spanFilter((name, attrs) -> {
+                            names.add(name);
+                            snapshots.add(attrs);
+                            return false;
+                        })
+                        .build())
+                .start();
+        assertNull(call.getSpan());
+        call.close();
+        call.close();
+
+        assertEquals("SendMessage", names.get(0));
+        assertEquals("SendMessage", snapshots.get(0).get(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME));
+        assertEquals("t-1", snapshots.get(0).get(A2ATAttributes.ATTR_TASK_ID));
+        assertEquals("c-1", snapshots.get(0).get(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID));
+        assertEquals("Negotiation-T", snapshots.get(0).get(A2ATAttributes.ATTR_EXTENSION_NAME));
+        assertEquals("n-1", snapshots.get(0).get(A2ATAttributes.ATTR_NEGOTIATION_ID));
+        assertEquals(Map.of("x-custom", "v"), headers);
+        assertEquals(0, exporter.getFinishedSpanItems().size());
+        var genAi = metricReader.collectAllMetrics().stream()
+                .filter(m -> CallCore.METRIC_GEN_AI_DURATION.equals(m.getName())).findFirst().orElseThrow();
+        assertEquals(1, genAi.getHistogramData().getPoints().size());
+    }
 }

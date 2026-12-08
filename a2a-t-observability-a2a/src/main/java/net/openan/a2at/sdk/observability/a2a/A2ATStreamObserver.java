@@ -35,8 +35,13 @@ public final class A2ATStreamObserver {
         this.enricher = enricher;
     }
 
+    /** The {@code {name}-event} span name; decorators reuse it for spanFilter gating (spec §12.5). */
+    public String eventSpanName() {
+        return spanName + "-event";
+    }
+
     public SpanBuilder eventSpanBuilder(StreamingEventKind event) {
-        SpanBuilder builder = tracer.spanBuilder(spanName + "-event").setSpanKind(kind);
+        SpanBuilder builder = tracer.spanBuilder(eventSpanName()).setSpanKind(kind);
         builder.addLink(entrySpanContext);
         builder.setAttribute(A2AJavaAttributes.OP_STREAMING_EVENT, event.kind());
         A2AJavaAttributeExtractors.applyEventAttributes(builder, event);

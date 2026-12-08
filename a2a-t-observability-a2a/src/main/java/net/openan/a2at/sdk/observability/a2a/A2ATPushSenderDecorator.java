@@ -119,33 +119,51 @@ public final class A2ATPushSenderDecorator implements PushNotificationSender {
 
     private @Nullable Span startPushSpan(StreamingEventKind event, @Nullable Task task, EventIds ids) {
         try {
+            Map<String, Object> attrs = pushFilterAttributes(event, ids);
+            if (!config.invokeSpanFilter(SPAN_SEND_PUSH_NOTIFICATION, attrs)) {
+                return null;
+            }
             SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(SPAN_SEND_PUSH_NOTIFICATION)
-                    .setSpanKind(SpanKind.CLIENT)
-                    .setAttribute(A2AJavaAttributes.OP_OPERATION_NAME, SPAN_SEND_PUSH_NOTIFICATION)
-                    .setAttribute(ATTR_PUSH_EVENT_KIND, event.getClass().getSimpleName());
-            if (ids.taskId() != null) {
-                builder.setAttribute(A2AJavaAttributes.OP_TASK_ID, ids.taskId());
-            }
-            if (ids.contextId() != null) {
-                builder.setAttribute(A2AJavaAttributes.OP_CONTEXT_ID, ids.contextId());
-            }
-            if (Boolean.getBoolean(PROP_EXTRACT_RESPONSE) || config.payloadLogEnabled()) {
-                builder.setAttribute(A2AJavaAttributes.OP_RESPONSE, String.valueOf(event));
-            }
-            PushInfo info = pushInfo(ids.taskId());
-            if (info != null) {
-                if (info.url() != null) {
-                    builder.setAttribute(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL, info.url());
-                }
-                if (info.configId() != null) {
-                    builder.setAttribute(A2AJavaAttributes.OP_CONFIG_ID, info.configId());
-                }
-            }
+                    .setSpanKind(SpanKind.CLIENT);
+            attrs.forEach((key, value) -> builder.setAttribute(key, String.valueOf(value)));
             return builder.startSpan();
         } catch (RuntimeException e) {
             LOG.warn("a2at: failed to start push notification span", e);
             return null;
         }
+    }
+
+    /**
+     * Filter snapshot mirroring the push span attributes: operation name, event kind, task/context
+     * ids, optional response payload, push url and config id resolved from the store (spec §12.5).
+     */
+    private Map<String, Object> pushFilterAttributes(StreamingEventKind event, EventIds ids) {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        try {
+            attrs.put(A2AJavaAttributes.OP_OPERATION_NAME, SPAN_SEND_PUSH_NOTIFICATION);
+            attrs.put(ATTR_PUSH_EVENT_KIND, event.getClass().getSimpleName());
+            if (ids.taskId() != null) {
+                attrs.put(A2AJavaAttributes.OP_TASK_ID, ids.taskId());
+            }
+            if (ids.contextId() != null) {
+                attrs.put(A2AJavaAttributes.OP_CONTEXT_ID, ids.contextId());
+            }
+            if (Boolean.getBoolean(PROP_EXTRACT_RESPONSE) || config.payloadLogEnabled()) {
+                attrs.put(A2AJavaAttributes.OP_RESPONSE, String.valueOf(event));
+            }
+            PushInfo info = pushInfo(ids.taskId());
+            if (info != null) {
+                if (info.url() != null) {
+                    attrs.put(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL, info.url());
+                }
+                if (info.configId() != null) {
+                    attrs.put(A2AJavaAttributes.OP_CONFIG_ID, info.configId());
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("a2at: failed to snapshot push notification attributes for spanFilter", e);
+        }
+        return attrs;
     }
 
     private static EventIds extractIds(StreamingEventKind event, @Nullable Task task) {

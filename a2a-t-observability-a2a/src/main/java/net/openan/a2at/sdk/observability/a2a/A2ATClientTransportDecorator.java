@@ -178,8 +178,15 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
     }
 
     private @Nullable Span startEntrySpan(String name, Object params, @Nullable ClientCallContext context) {
+        boolean traceActive =
+                ObservabilityRuntime.isTraceEnabled() && config.traceEnabled() && config.enabled();
+        if (traceActive && !config.invokeSpanFilter(name,
+                A2AJavaAttributeExtractors.requestAttributes(name, params))) {
+            LlmUsageStashHolder.clear();
+            return null;
+        }
         LlmUsageStashHolder.clear();
-        if (!ObservabilityRuntime.isTraceEnabled() || !config.traceEnabled() || !config.enabled()) {
+        if (!traceActive) {
             return null;
         }
         try {
@@ -275,7 +282,10 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             Consumer<StreamingEventKind> observed = event -> {
                 Span eventSpan = null;
                 try {
-                    if (ObservabilityRuntime.isTraceEnabled() && config.traceEnabled()) {
+                    if (ObservabilityRuntime.isTraceEnabled() && config.traceEnabled()
+                            && config.eventSpanEnabled() && config.invokeSpanFilter(
+                                    observer.eventSpanName(),
+                                    A2AJavaAttributeExtractors.eventAttributes(event))) {
                         currentEvent.set(event);
                         eventSpan = observer.eventSpanBuilder(event).startSpan();
                     }
@@ -361,35 +371,62 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
         if (!ObservabilityRuntime.isTraceEnabled() || !config.traceEnabled()) {
             return;
         }
+        String spanName = operationName + A2ATAttributes.NEGOTIATION_SUFFIX;
+        if (config.invokeSpanFilter(spanName, negotiationFilterAttributes(spanName, message))) {
+            try {
+                SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(spanName).setSpanKind(SpanKind.CLIENT);
+                builder.setParent(entryContext.isValid()
+                        ? Context.root().with(Span.wrap(entryContext))
+                        : Context.root());
+                builder.setAttribute(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, spanName);
+                Map<String, Object> metadata = message.metadata();
+                if (metadata != null) {
+                    String extension = AttributeExtractors.extensionNameFromMetadata(metadata);
+                    if (extension != null) {
+                        builder.setAttribute(A2ATAttributes.ATTR_EXTENSION_NAME, extension);
+                    }
+                    AttributeExtractors.negotiationAttributes(metadata)
+                            .forEach((key, value) -> setSpanAttribute(builder, key, value));
+                }
+                if (message.contextId() != null && !message.contextId().isEmpty()) {
+                    builder.setAttribute(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID, message.contextId());
+                }
+                if (message.taskId() != null && !message.taskId().isEmpty()) {
+                    builder.setAttribute(A2ATAttributes.ATTR_TASK_ID, message.taskId());
+                }
+                Span span = builder.startSpan();
+                span.setStatus(StatusCode.OK);
+                span.end();
+            } catch (RuntimeException e) {
+                LOG.warn("a2at: failed to emit negotiation span {}", operationName, e);
+            }
+        }
+        logNegotiationMessage(spanName, message);
+    }
+
+    /** Filter snapshot for the negotiation span: operation/extension/negotiation/ids (spec §12.5). */
+    private Map<String, Object> negotiationFilterAttributes(String spanName, Message message) {
+        Map<String, Object> attrs = new LinkedHashMap<>();
         try {
-            String spanName = operationName + A2ATAttributes.NEGOTIATION_SUFFIX;
-            SpanBuilder builder = ObservabilityRuntime.tracer().spanBuilder(spanName).setSpanKind(SpanKind.CLIENT);
-            builder.setParent(entryContext.isValid()
-                    ? Context.root().with(Span.wrap(entryContext))
-                    : Context.root());
-            builder.setAttribute(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, spanName);
+            attrs.put(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, spanName);
             Map<String, Object> metadata = message.metadata();
             if (metadata != null) {
                 String extension = AttributeExtractors.extensionNameFromMetadata(metadata);
                 if (extension != null) {
-                    builder.setAttribute(A2ATAttributes.ATTR_EXTENSION_NAME, extension);
+                    attrs.put(A2ATAttributes.ATTR_EXTENSION_NAME, extension);
                 }
-                AttributeExtractors.negotiationAttributes(metadata)
-                        .forEach((key, value) -> setSpanAttribute(builder, key, value));
+                attrs.putAll(AttributeExtractors.negotiationAttributes(metadata));
             }
             if (message.contextId() != null && !message.contextId().isEmpty()) {
-                builder.setAttribute(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID, message.contextId());
+                attrs.put(A2ATAttributes.ATTR_GEN_AI_CONVERSATION_ID, message.contextId());
             }
             if (message.taskId() != null && !message.taskId().isEmpty()) {
-                builder.setAttribute(A2ATAttributes.ATTR_TASK_ID, message.taskId());
+                attrs.put(A2ATAttributes.ATTR_TASK_ID, message.taskId());
             }
-            Span span = builder.startSpan();
-            span.setStatus(StatusCode.OK);
-            span.end();
-            logNegotiationMessage(spanName, message);
         } catch (RuntimeException e) {
-            LOG.warn("a2at: failed to emit negotiation span {}", operationName, e);
+            LOG.warn("a2at: failed to snapshot negotiation attributes for spanFilter", e);
         }
+        return attrs;
     }
 
     private void logNegotiationMessage(String spanName, Message message) {

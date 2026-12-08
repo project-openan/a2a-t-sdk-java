@@ -24,6 +24,7 @@ import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import net.openan.a2at.sdk.observability.A2ATAttributes;
@@ -275,6 +276,48 @@ class A2ATPushSenderDecoratorTest {
                 AttributeKey.stringKey(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL)));
         assertEquals("cfg-first", pushSpan.getAttributes().get(
                 AttributeKey.stringKey(A2AJavaAttributes.OP_CONFIG_ID)));
+    }
+
+    @Test
+    void spanFilterDropsPushSpanButDelegateStillCalled() {
+        A2ATObservabilityConfig dropping = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> false)
+                .build();
+        AtomicBoolean delegateCalled = new AtomicBoolean(false);
+        A2ATPushSenderDecorator decorator = new A2ATPushSenderDecorator((e, t) -> {
+            delegateCalled.set(true);
+            return true;
+        }, storeWithUrl("t-1", "https://callback.example/push"), dropping);
+
+        assertTrue(decorator.sendNotification(event("t-1", "c-1"), task("t-1", "c-1")));
+
+        assertTrue(delegateCalled.get());
+        assertTrue(exporter.getFinishedSpanItems().stream()
+                .noneMatch(d -> d.getName().equals(SPAN_NAME)));
+    }
+
+    @Test
+    void spanFilterReceivesPushAttributeSnapshot() {
+        List<Map<String, Object>> snapshots = new java.util.ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> {
+                    snapshots.add(attrs);
+                    return true;
+                })
+                .build();
+        A2ATPushSenderDecorator decorator = new A2ATPushSenderDecorator(
+                (e, t) -> true, storeWithUrl("t-1", "https://callback.example/push"), config);
+
+        assertTrue(decorator.sendNotification(event("t-1", "c-1"), task("t-1", "c-1")));
+
+        assertEquals(1, snapshots.size());
+        Map<String, Object> snapshot = snapshots.get(0);
+        assertEquals(SPAN_NAME, snapshot.get(A2AJavaAttributes.OP_OPERATION_NAME));
+        assertEquals("TaskStatusUpdateEvent", snapshot.get(ATTR_PUSH_EVENT_KIND));
+        assertEquals("t-1", snapshot.get(A2AJavaAttributes.OP_TASK_ID));
+        assertEquals("c-1", snapshot.get(A2AJavaAttributes.OP_CONTEXT_ID));
+        assertEquals("https://callback.example/push", snapshot.get(A2ATAttributes.ATTR_PUSH_NOTIFICATION_URL));
+        assertEquals("cfg-t-1", snapshot.get(A2AJavaAttributes.OP_CONFIG_ID));
     }
 
     private static final class CapturingHttpClient implements A2AHttpClient {
