@@ -1,6 +1,7 @@
 package net.openan.a2at.sdk.observability.a2a;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
@@ -100,7 +101,8 @@ class A2ATClientTransportDecoratorTest {
         decorator.sendMessage(params(), context("00-11111111111111111111111111111111-2222222222222222-01"));
 
         assertEquals("11111111111111111111111111111111", find("SendMessage").getParentSpanContext().getTraceId());
-        assertNotNull(seen.get().getHeaders().get("traceparent"));
+        assertNotEquals("00-11111111111111111111111111111111-2222222222222222-01",
+                seen.get().getHeaders().get("traceparent"));
     }
 
     @Test

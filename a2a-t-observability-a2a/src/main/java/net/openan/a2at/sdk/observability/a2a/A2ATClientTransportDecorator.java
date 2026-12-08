@@ -558,7 +558,7 @@ public final class A2ATClientTransportDecorator implements ClientTransport {
             if (!ObservabilityRuntime.isMetricEnabled() || !config.metricEnabled()) {
                 return;
             }
-            long durationSeconds = Math.max(0L, System.nanoTime() - startedNanos) / 1_000_000_000L;
+            double durationSeconds = Math.max(0L, System.nanoTime() - startedNanos) / 1_000_000_000.0;
             Attributes attributes = Attributes.builder()
                     .put(A2ATAttributes.ATTR_GEN_AI_OPERATION_NAME, operationName)
                     .put(A2ATAttributes.ATTR_SPAN_SIDE, SPAN_SIDE_CLIENT)

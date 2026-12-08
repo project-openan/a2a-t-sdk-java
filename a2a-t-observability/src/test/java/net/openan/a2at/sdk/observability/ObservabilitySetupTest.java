@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +37,16 @@ class ObservabilitySetupTest {
         Span span = GlobalOpenTelemetry.getTracer("t").spanBuilder("s").startSpan();
         assertTrue(span.isRecording());
         span.end();
+    }
+
+    @Test
+    void consoleFallbackRegistersW3CPropagator() {
+        GlobalOpenTelemetry.resetForTest();
+        ObservabilitySetup.ensureConfigured(A2ATObservabilityConfig.fromEnv());
+        assertTrue(ObservabilitySetup.isConfigured());
+        List<String> fields = new ArrayList<>();
+        GlobalOpenTelemetry.getPropagators().getTextMapPropagator().fields().forEach(fields::add);
+        assertTrue(fields.contains("traceparent"), "propagator fields: " + fields);
     }
 
     @Test

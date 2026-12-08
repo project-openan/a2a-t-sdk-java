@@ -3,6 +3,8 @@ package net.openan.a2at.sdk.observability;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.exporter.otlp.http.logs.OtlpHttpLogRecordExporter;
 import io.opentelemetry.exporter.otlp.http.metrics.OtlpHttpMetricExporter;
 import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
@@ -104,7 +106,8 @@ public final class ObservabilitySetup {
                             BatchLogRecordProcessor.builder(exporters.log).build())
                     .build();
         }
-        OpenTelemetrySdkBuilder builder = OpenTelemetrySdk.builder();
+        OpenTelemetrySdkBuilder builder = OpenTelemetrySdk.builder()
+                .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()));
         if (tracerProvider != null) {
             builder.setTracerProvider(tracerProvider);
         }
