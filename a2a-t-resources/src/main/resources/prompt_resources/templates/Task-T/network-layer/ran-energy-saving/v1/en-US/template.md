@@ -5,7 +5,7 @@ Requirement:
 1. Please provide the operation type. Allowed values: Create, Modify
 
 ## Task Type
-Wireless network energy saving
+RAN energy saving
 
 ## Task Description
 {{task_description}} (required)
@@ -19,7 +19,7 @@ Requirement:
 {{task_object}} (required)
 
 Requirement:
-1. Area name: (required)
+1. Area name (required):
     - Explicitly specify the energy saving coverage scope information, a geographic or logical area (e.g., district-level administrative unit)
     - Must be a concrete area name (e.g., "Region A"), and must not be a non-specific designation such as "all cells", "indoor cells", or "outdoor cells".
     - Only one area name is allowed
@@ -41,32 +41,28 @@ Requirement:
 1. Cell radio access technology for energy saving (optional); allowed values: LTE, NR, all
 2. Energy saving time range (optional): The time range for executing energy saving, recurring daily. If omitted, energy saving is performed for the full period. **The rate goal is guaranteed only within the energy saving enabled time range**. Example: Energy saving time range: start time "08:00:00", end time "12:00:00"
 3. Energy saving cell coverage type (optional); allowed values: indoor, outdoor, all
-4. Whether experience-lossless energy saving is required (optional); allowed values: yes, no
-5. Coverage layer and capacity layer requirements (optional): specify which frequencies are used as the coverage layer and which as the capacity layer. Example: frequency 1650 serves as the coverage layer for carrier shutdown
-6. Carrier frequencies that can be turned off during energy saving (optional); Example: Downlink frequency numbers: 1650, 1600
+4. Enable Lossless Experience Energy Saving (optional); allowed values: yes, no
+5. Coverage Layer and Capacity Layer requirements (optional): specify which frequencies are used as the Coverage Layer and which as the Capacity Layer. Example: frequency 1650 serves as the Coverage Layer for carrier shutdown
+6. Carrier frequencies that can be turned off during energy saving (optional); Carrier frequencies must be specific numbers. Example: Carrier frequencies 1650 and 1600 can be turned off.
 7. Rate guarantee target (optional): the minimum downlink throughput target that must be guaranteed and its effective time period
     - Supports both area-level and site-level configuration modes, where site-level configuration is supported only when [Operation Type](#operation-type) is set to `Modify`.
     - **For the area-level setting**, the following information needs to be provided:
-
-      Option 1: Time-segmented rate guarantee target
-        - Time Window: Specific and explicit time windows must be provided; vague time intervals such as busy hours or idle hours are not allowed. For any time window where no throughput guarantee target is specified, energy saving will default to a non-disruptive user experience mode. All configured time windows must fall within the active energy-saving execution period; (required)
-        - Rate: Specify a target throughput for each time window, e.g., 10 Mbps; (required)
-        - Example: Time-segmented rate guarantee target: {00:00~06:00, 2Mbps}, {06:00~18:00, 10Mbps}
-
-      Option 2: Full-period rate guarantee target
-        - Rate: If no throughput guarantee target is configured, energy saving will default to a non-disruptive user experience mode; (optional)
-        - Example: Rate guarantee target: 10Mbps
+        - Time Window (required): Time windows MUST NOT overlap; Specific and explicit time windows must be provided; unclear time intervals such as busy hours or idle hours are not allowed. For any time window where no throughput guarantee target is specified, energy saving will default to Lossless Experience Energy Saving. All configured time windows must fall within the active energy saving time range; If a rate guarantee target is configured for the entire energy saving time range, the configured time window MUST be identical to the energy saving time range.
+        - Rate (required): Specify a target throughput for each time window (rate must be a specific value), e.g., 10 Mbps.
+        - Example 1: Multiple time window rate guarantee targets: {00:00-06:00, 2Mbps}, {06:00-18:00, 10Mbps}
+        - Example 2: Single time window rate guarantee target: {08:00-22:00, 10 Mbps}
 
     - **For the site-level setting**, the following information needs to be provided:
-        - Site list; (required)
+        - Site list (required): site names must be concrete and complete.
         - Time-segmented rate guarantee target:
-          - Time Window: Specific and explicit time windows must be provided; vague time intervals such as busy hours or idle hours are not allowed. For any time window where no throughput guarantee target is specified, energy saving will default to a non-disruptive user experience mode; (required)
-          - Rate: Specify a target throughput for each time window, e.g., 10 Mbps; (required)
-        - Background event and event duration; (optional)
+          - Time Window (required): Time windows MUST NOT overlap; Specific and explicit time windows must be provided; unclear time intervals such as busy hours or idle hours are not allowed. For any time window where no throughput guarantee target is specified, energy saving will default to Lossless Experience Energy Saving;
+          - Rate (required): Specify a target throughput for each time window, e.g., 10 Mbps;
+        - Background event and event duration (optional): for a power outage scenario where the operation type is Modify, the affected site list and the power outage start/end time are required; power outage duration must be a specific number;
         - Example:
-            - Site list 1: ["Site Name 1", "Site Name 2"], Time-segmented rate guarantee target: {00:00~06:00,2Mbps}, {06:00~18:00,10Mbps}, Background event: power outage from 00:00 to 18:00.
-            - Site list 2: ["Site Name 3", "Site Name 4"], Time-segmented rate guarantee target: {01:00~06:00,2Mbps}, {06:00~18:00,10Mbps}, Background event: power outage from 01:00 to 18:00.
-8. When [Operation Type](#operation-type) is set to `Modify`, the configurable parameter is: Rate guarantee target.
+            - Site list 1: ["Site Name 1", "Site Name 2"], Time-segmented rate guarantee target: {00:00-06:00,2Mbps}, {06:00-18:00,10Mbps}, Background event: power outage from 00:00 to 18:00.
+            - Site list 2: ["Site Name 3", "Site Name 4"], Time-segmented rate guarantee target: {01:00-06:00,2Mbps}, {06:00-18:00,10Mbps}, Background event: power outage from 01:00 to 18:00.
+8. When [Operation Type](#operation-type) is set to `Modify`, the only configurable parameter is: Rate guarantee target.
+9. Cross-task reference: when the input inherits parameters by referencing earlier tasks, if multiple earlier tasks exist and the reference does not specify which one (e.g. 'same as the previous task'), the reference is considered ambiguous, and the configuration is invalid.
 
 ## Expected Output
 {{expected_output}} (optional)
@@ -109,3 +105,7 @@ Requirement:
     - Synonyms: Energy Saving First
 14. ARFCN
     - Explanation: Absolute Radio Frequency Channel Number is used to identify the position of a radio frequency channel in a wireless system. For LTE, EARFCN can be used for identification; for NR, NR-ARFCN can be used.
+15. Create(Operation Type)
+   - Synonyms: Add, Implement, Establish, Deploy, Set Up, New, Enable, Activate, Configure
+16. Modify(Operation Type)
+   - Synonyms: Update, Adjust, Change, Revise
