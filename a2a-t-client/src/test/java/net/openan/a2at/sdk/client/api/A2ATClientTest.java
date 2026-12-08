@@ -35,10 +35,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.openan.a2at.sdk.client.model.PromptGenerationResult;
 import net.openan.a2at.sdk.core.exception.A2ATError;
+import net.openan.a2at.sdk.core.exception.ConfigFileNotFoundException;
 import net.openan.a2at.sdk.core.exception.PromptGenerationException;
 import net.openan.a2at.sdk.core.model.ExtensionUriConstants;
 import net.openan.a2at.sdk.core.model.MetadataContent;
 import net.openan.a2at.sdk.core.model.StandardTemplates;
+import net.openan.a2at.sdk.core.telemetry.TelemetryHook;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.llm.LLMClientConfig;
 import net.openan.a2at.sdk.llm.LLMClientFactory;
@@ -65,12 +67,20 @@ class A2ATClientTest {
     }
 
     @Test
-    void onlyExposesPathBasedPublicConstructors() throws NoSuchMethodException {
+    void exposesDefaultAndPathBasedPublicConstructors() throws NoSuchMethodException {
+        assertNotNull(A2ATClient.class.getConstructor());
+        assertNotNull(A2ATClient.class.getConstructor(TelemetryHook.class));
         assertNotNull(A2ATClient.class.getConstructor(Path.class));
-        assertNotNull(
-                A2ATClient.class.getConstructor(Path.class, net.openan.a2at.sdk.core.telemetry.TelemetryHook.class));
-        assertEquals(2, A2ATClient.class.getConstructors().length);
-        assertEquals(2, A2ATClient.class.getDeclaredConstructors().length);
+        assertNotNull(A2ATClient.class.getConstructor(Path.class, TelemetryHook.class));
+        assertEquals(4, A2ATClient.class.getConstructors().length);
+        assertEquals(4, A2ATClient.class.getDeclaredConstructors().length);
+    }
+
+    @Test
+    void explicitMissingConfigFileStillFails() {
+        assertThrows(
+                ConfigFileNotFoundException.class,
+                () -> new A2ATClient(Path.of("build", "missing", "explicit-client.env")));
     }
 
     @Test

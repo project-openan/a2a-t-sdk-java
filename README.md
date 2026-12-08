@@ -76,7 +76,7 @@ The repository is organized as Maven multi-modules, with core code under each mo
 | Module | Description |
 | --- | --- |
 | `a2a-t-bom` | Bill of materials (BOM) that aligns library module versions |
-| `a2a-t-core` | Shared `.env` configuration loading, value types, JSON parsing abstractions, and exception handling |
+| `a2a-t-core` | Shared `.env` and OS-environment configuration loading, value types, JSON parsing abstractions, and exception handling |
 | `a2a-t-resources` | Packaging and classpath loading of built-in prompt resources |
 | `a2a-t-llm` | LLM adapter layer; supports custom LLM integration and provides OpenAIClient by default |
 | `a2a-t-prompt` | Prompt resource model and loading, scenario recognition, slot extraction, and template rendering |
@@ -134,7 +134,7 @@ A2AT_LLM_BASE_URL=<OpenAI-compatible endpoint>
 A2AT_LLM_API_KEY=<your API key>
 ```
 
-You can also copy the env file and specify it via a startup argument: `java @a2a-t-sample/target/sample.args <MainClass> /path/to/.env`. For a description of all configuration items, see `env.example` at the repository root.
+You can also copy the env file and specify it via a startup argument: `java @a2a-t-sample/target/sample.args <MainClass> /path/to/.env`. For direct SDK use, `new A2ATClient()` and `new A2ATServer()` read the optional `./.env` file and OS environment variables. Precedence is **file values > same-named environment variables > SDK defaults**; an explicit `KEY=` blocks environment fallback. An explicitly supplied missing file still fails. For a description of all configuration items, see `env.example` at the repository root.
 
 ### Development and Testing
 

@@ -47,8 +47,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * High-level server facade for prompt compliance and negotiation APIs. The caller provides the `.env` file path
- * explicitly, typically after copying the repository `env.example`.
+ * High-level server facade for prompt compliance and negotiation APIs. Configuration is read from an optional `.env`
+ * file and same-named OS environment variables when no path is supplied, or from an explicit `.env` file overlaid on
+ * the environment.
  *
  * @since 2026-06
  */
@@ -71,25 +72,47 @@ public final class A2ATServer {
     private final TelemetryHook hook;
 
     /**
-     * Creates a server facade from one user-supplied `.env` path without telemetry observation.
+     * Creates a server facade from the optional default `.env` file and OS environment variables without telemetry
+     * observation. A missing default file is allowed.
+     */
+    public A2ATServer() {
+        this(null, null);
+    }
+
+    /**
+     * Creates a server facade from the optional default `.env` file and OS environment variables with telemetry
+     * observation. A missing default file is allowed.
      *
-     * @param envPath user-supplied `.env` file path
+     * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
+     */
+    public A2ATServer(@Nullable TelemetryHook hook) {
+        this(null, hook);
+    }
+
+    /**
+     * Creates a server facade from one user-supplied {@code .env} path and OS environment variables without telemetry
+     * observation. File values take precedence and the explicit file must exist.
+     *
+     * @param envPath user-supplied {@code .env} file path
      */
     public A2ATServer(Path envPath) {
         this(envPath, null);
     }
 
     /**
-     * Creates a server facade from one user-supplied `.env` path with an optional telemetry hook observing every
-     * facade operation.
+     * Creates a server facade from one user-supplied {@code .env} path and OS environment variables with an optional
+     * telemetry hook observing every facade operation. File values, including explicit empty values, take precedence.
      *
-     * @param envPath user-supplied `.env` file path
+     * @param envPath user-supplied {@code .env} file path, or {@code null} to use the optional default `.env`
      * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
      */
-    public A2ATServer(Path envPath, @Nullable TelemetryHook hook) {
-        Path resolvedEnvPath = envPath.toAbsolutePath().normalize();
-        A2ATConfig config =
-                A2ATConfig.resolvePromptResourceLocalRootDir(A2ATConfig.load(resolvedEnvPath), resolvedEnvPath);
+    public A2ATServer(@Nullable Path envPath, @Nullable TelemetryHook hook) {
+        boolean useDefaultPath = envPath == null;
+        Path resolvedEnvPath = useDefaultPath
+                ? A2ATConfig.defaultEnvPath()
+                : Objects.requireNonNull(envPath, "envPath").toAbsolutePath().normalize();
+        A2ATConfig loadedConfig = useDefaultPath ? A2ATConfig.load() : A2ATConfig.load(resolvedEnvPath);
+        A2ATConfig config = A2ATConfig.resolvePromptResourceLocalRootDir(loadedConfig, resolvedEnvPath);
         DefaultA2ATServerBuilder builder =
                 DefaultA2ATServerBuilder.builder().envPath(resolvedEnvPath).config(config);
         this.hook = hook == null ? TelemetryHook.NO_OP : hook;
