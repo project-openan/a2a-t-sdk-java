@@ -84,7 +84,8 @@ class A2ATStreamObserverTest {
     @Test
     void endStreamErrorRecordsExceptionAndCancellationIsExempt() {
         observer.endStream(new CancellationException());
-        var cancelEnd = exporter.getFinishedSpanItems().get(0);
+        var cancelEnd = exporter.getFinishedSpanItems().stream()
+                .filter(d -> d.getName().equals("SendStreamingMessage-end")).findFirst().orElseThrow();
         assertTrue(cancelEnd.getEvents().isEmpty());
         assertNull(cancelEnd.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey(
                 A2AJavaAttributes.OP_ERROR_TYPE)));
