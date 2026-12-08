@@ -20,8 +20,6 @@ public record A2ATObservabilityConfig(
         @Nullable String taskTypeRegex,
         @Nullable String notificationTopicRegex,
         @Nullable String authorizationPolicyOperationTypeRegex,
-        boolean extractRequest,
-        boolean extractResponse,
         boolean payloadLogEnabled,
         int payloadLogMaxLength,
         @Nullable UnaryOperator<String> payloadRedactor) {
@@ -37,8 +35,6 @@ public record A2ATObservabilityConfig(
     public static final String ENV_SERVICE_NAME = "A2AT_SERVICE_NAME";
     public static final String ENV_OTEL_SERVICE_NAME = "OTEL_SERVICE_NAME";
     public static final String ENV_AGENT_ROLE = "A2AT_AGENT_ROLE";
-    public static final String ENV_EXTRACT_REQUEST = "A2AT_EXTRACT_REQUEST";
-    public static final String ENV_EXTRACT_RESPONSE = "A2AT_EXTRACT_RESPONSE";
     public static final String ENV_PAYLOAD_LOG_ENABLED = "A2AT_LOGS_PAYLOAD_ENABLED";
     public static final String ENV_PAYLOAD_LOG_MAX_LENGTH = "A2AT_LOGS_PAYLOAD_MAX_LENGTH";
     public static final String ENV_CONSOLE_EXPORTER = "A2AT_CONSOLE_EXPORTER";
@@ -62,8 +58,6 @@ public record A2ATObservabilityConfig(
         b.protocol = normalizeProtocol(str(values, ENV_PROTOCOL));
         String fromSdkKey = str(values, ENV_SERVICE_NAME);
         b.serviceName = fromSdkKey != null ? fromSdkKey : str(values, ENV_OTEL_SERVICE_NAME);
-        b.extractRequest = bool(values, ENV_EXTRACT_REQUEST, false);
-        b.extractResponse = bool(values, ENV_EXTRACT_RESPONSE, false);
         b.payloadLogEnabled = bool(values, ENV_PAYLOAD_LOG_ENABLED, false);
         b.payloadLogMaxLength = intOr(values, ENV_PAYLOAD_LOG_MAX_LENGTH, DEFAULT_PAYLOAD_LOG_MAX_LENGTH);
         return b.build();
@@ -86,8 +80,6 @@ public record A2ATObservabilityConfig(
         b.taskTypeRegex = taskTypeRegex;
         b.notificationTopicRegex = notificationTopicRegex;
         b.authorizationPolicyOperationTypeRegex = authorizationPolicyOperationTypeRegex;
-        b.extractRequest = extractRequest;
-        b.extractResponse = extractResponse;
         b.payloadLogEnabled = payloadLogEnabled;
         b.payloadLogMaxLength = payloadLogMaxLength;
         b.payloadRedactor = payloadRedactor;
@@ -156,8 +148,6 @@ public record A2ATObservabilityConfig(
         private @Nullable String taskTypeRegex;
         private @Nullable String notificationTopicRegex;
         private @Nullable String authorizationPolicyOperationTypeRegex;
-        private boolean extractRequest;
-        private boolean extractResponse;
         private boolean payloadLogEnabled;
         private int payloadLogMaxLength = DEFAULT_PAYLOAD_LOG_MAX_LENGTH;
         private @Nullable UnaryOperator<String> payloadRedactor;
@@ -217,16 +207,6 @@ public record A2ATObservabilityConfig(
             return this;
         }
 
-        public Builder extractRequest(boolean v) {
-            this.extractRequest = v;
-            return this;
-        }
-
-        public Builder extractResponse(boolean v) {
-            this.extractResponse = v;
-            return this;
-        }
-
         public Builder payloadLogEnabled(boolean v) {
             this.payloadLogEnabled = v;
             return this;
@@ -262,8 +242,6 @@ public record A2ATObservabilityConfig(
                     taskTypeRegex,
                     notificationTopicRegex,
                     authorizationPolicyOperationTypeRegex,
-                    extractRequest,
-                    extractResponse,
                     payloadLogEnabled,
                     payloadLogMaxLength,
                     payloadRedactor);

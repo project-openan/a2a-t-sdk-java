@@ -18,8 +18,6 @@ class A2ATObservabilityConfigTest {
         assertTrue(config.logEnabled());
         assertEquals("grpc", config.protocol());
         assertEquals(A2ATObservabilityConfig.DEFAULT_PAYLOAD_LOG_MAX_LENGTH, config.payloadLogMaxLength());
-        assertFalse(config.extractRequest());
-        assertFalse(config.extractResponse());
         assertFalse(config.payloadLogEnabled());
     }
 
