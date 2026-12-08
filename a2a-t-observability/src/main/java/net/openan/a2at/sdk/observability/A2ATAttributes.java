@@ -33,6 +33,8 @@ public final class A2ATAttributes {
     public static final String ATTR_NEGOTIATION_MAX_ROUNDS = "gen_ai.agent.a2at.negotiation.max_rounds";
     public static final String ATTR_NEGOTIATION_PERFORMATIVE = "gen_ai.agent.a2at.negotiation.performative";
     public static final String ATTR_NEGOTIATION_TOTAL_ROUNDS = "gen_ai.agent.a2at.negotiation.total_rounds";
+    public static final String ATTR_NEGOTIATION_TYPE = "gen_ai.agent.a2at.negotiation.type";
+    public static final String ATTR_TEMPLATE_URI = "gen_ai.agent.a2at.template.uri";
     public static final String ATTR_NOTIFICATION_TOPIC = "gen_ai.agent.a2at.notification.topic";
     public static final String ATTR_STREAMING_EVENT_KIND = "gen_ai.agent.a2at.streaming.event.kind";
     public static final String ATTR_PUSH_NOTIFICATION_URL = "gen_ai.agent.a2at.push.notification.url";

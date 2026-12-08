@@ -20,6 +20,7 @@
 package net.openan.a2at.sdk.observability;
 
 import io.opentelemetry.api.trace.Span;
+import org.jspecify.annotations.Nullable;
 
 /** Read/append view of the active span. */
 public final class A2ATCurrentSpan {
@@ -39,6 +40,11 @@ public final class A2ATCurrentSpan {
 
     public boolean isValid() {
         return span.getSpanContext().isValid();
+    }
+
+    /** Read-only traceparent of the active span; {@code null} when the span context is invalid. */
+    public @Nullable String traceparent() {
+        return TracePropagation.traceparentFromSpanContext(span.getSpanContext());
     }
 
     public void setAttribute(String key, Object value) {

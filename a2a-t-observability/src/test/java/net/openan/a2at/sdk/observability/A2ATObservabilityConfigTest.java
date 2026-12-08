@@ -21,9 +21,18 @@ package net.openan.a2at.sdk.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.opentelemetry.sdk.trace.samplers.Sampler;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import org.junit.jupiter.api.Test;
 
 class A2ATObservabilityConfigTest {
@@ -37,8 +46,6 @@ class A2ATObservabilityConfigTest {
         assertTrue(config.logEnabled());
         assertEquals("grpc", config.protocol());
         assertEquals(A2ATObservabilityConfig.DEFAULT_PAYLOAD_LOG_MAX_LENGTH, config.payloadLogMaxLength());
-        assertFalse(config.extractRequest());
-        assertFalse(config.extractResponse());
         assertFalse(config.payloadLogEnabled());
     }
 
@@ -79,5 +86,178 @@ class A2ATObservabilityConfigTest {
                         .build();
         assertEquals("explicit", config.serviceName());
         assertEquals("", config.taskTypeRegex());
+    }
+
+    @Test
+    void otlpHeadersOnlyViaBuilderNeverFromEnv() {
+        assertNull(A2ATObservabilityConfig.fromEnv().otlpHeaders());
+        A2ATObservabilityConfig explicit = A2ATObservabilityConfig.builder()
+                .otlpHeaders(Map.of("authorization", "Bearer token", "x-tenant", "acme"))
+                .build();
+        assertEquals(Map.of("authorization", "Bearer token", "x-tenant", "acme"), explicit.otlpHeaders());
+        assertEquals(explicit.otlpHeaders(), explicit.toBuilder().build().otlpHeaders());
+    }
+
+    @Test
+    void otlpHeadersBuilderDefendsAgainstMutation() {
+        Map<String, String> mutable = new LinkedHashMap<>();
+        mutable.put("k", "v");
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().otlpHeaders(mutable).build();
+        mutable.put("injected", "nope");
+        assertEquals(Map.of("k", "v"), config.otlpHeaders());
+        assertThrows(UnsupportedOperationException.class, () -> config.otlpHeaders().put("x", "y"));
+    }
+
+    @Test
+    void protocolChainFallsBackToOtelVariable() {
+        assertEquals(
+                "http/protobuf",
+                A2ATObservabilityConfig.fromMap(Map.of("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"))
+                        .protocol());
+    }
+
+    @Test
+    void protocolChainA2ATKeyBeatsOtelVariable() {
+        assertEquals(
+                "grpc",
+                A2ATObservabilityConfig.fromMap(Map.of(
+                                "A2AT_EXPORTER_PROTOCOL", "grpc",
+                                "OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"))
+                        .protocol());
+    }
+
+    @Test
+    void resolveProtocolExplicitBeatsA2ATBeatsOtel() {
+        assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol(null, null, null));
+        assertEquals("http/protobuf", A2ATObservabilityConfig.resolveProtocol(null, null, "http/protobuf"));
+        assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol(null, "grpc", "http/protobuf"));
+        assertEquals("http/protobuf", A2ATObservabilityConfig.resolveProtocol(" http/protobuf ", "grpc", null));
+        assertEquals("grpc", A2ATObservabilityConfig.resolveProtocol("udp", null, null));
+    }
+
+    @Test
+    void eventSpanEnabledDefaultsTrueAndEnvCanDisableIt() {
+        assertTrue(A2ATObservabilityConfig.fromEnv().eventSpanEnabled());
+        assertFalse(A2ATObservabilityConfig.fromMap(Map.of(
+                A2ATObservabilityConfig.ENV_EVENT_SPAN_ENABLED, "false")).eventSpanEnabled());
+        assertTrue(A2ATObservabilityConfig.fromMap(Map.of(
+                A2ATObservabilityConfig.ENV_EVENT_SPAN_ENABLED, "true")).eventSpanEnabled());
+        assertFalse(A2ATObservabilityConfig.fromMap(Map.of(
+                A2ATObservabilityConfig.ENV_EVENT_SPAN_ENABLED, "false")).toBuilder().build()
+                .eventSpanEnabled());
+    }
+
+    @Test
+    void invokeSpanFilterDefaultsToCreateWhenAbsent() {
+        assertTrue(A2ATObservabilityConfig.fromEnv().invokeSpanFilter("SendMessage", Map.of("k", "v")));
+        assertTrue(A2ATObservabilityConfig.fromEnv().invokeSpanFilter("SendMessage", null));
+    }
+
+    @Test
+    void invokeSpanFilterReceivesOperationAndDefensiveSnapshot() {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("k", "v");
+        List<String> names = new ArrayList<>();
+        List<Map<String, Object>> seen = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, snapshot) -> {
+                    names.add(name);
+                    seen.add(snapshot);
+                    return false;
+                })
+                .build();
+        assertFalse(config.invokeSpanFilter("SendMessage", attrs));
+        assertEquals("SendMessage", names.get(0));
+        assertEquals(1, seen.size());
+        assertNotSame(attrs, seen.get(0));
+        assertEquals(Map.of("k", "v"), seen.get(0));
+        attrs.put("injected", "nope");
+        assertEquals(Map.of("k", "v"), seen.get(0));
+    }
+
+    @Test
+    void invokeSpanFilterExceptionDefaultsToCreate() {
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .spanFilter((name, attrs) -> {
+                    throw new IllegalStateException("boom");
+                })
+                .build();
+        assertTrue(config.invokeSpanFilter("SendMessage", Map.of()));
+        assertTrue(config.invokeSpanFilter("SendMessage", null));
+    }
+
+    @Test
+    void scopeAllowlistAndSamplerBuildersCarryThroughDefensively() {
+        List<String> mutable = new ArrayList<>(List.of("a2at-observability"));
+        Sampler sampler = Sampler.alwaysOff();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .scopeAllowlist(mutable)
+                .sampler(sampler)
+                .build();
+        assertEquals(List.of("a2at-observability"), config.scopeAllowlist());
+        assertSame(sampler, config.sampler());
+        mutable.add("nope");
+        assertEquals(List.of("a2at-observability"), config.scopeAllowlist());
+        assertThrows(UnsupportedOperationException.class, () -> config.scopeAllowlist().add("x"));
+        assertNull(A2ATObservabilityConfig.fromEnv().scopeAllowlist());
+        assertNull(A2ATObservabilityConfig.fromEnv().sampler());
+        assertNull(A2ATObservabilityConfig.fromEnv().spanFilter());
+    }
+
+    @Test
+    void attributeProviderDefaultsToNullAndCarriesThroughBuilder() {
+        assertNull(A2ATObservabilityConfig.fromEnv().attributeProvider());
+        BiFunction<String, Map<String, Object>, Map<String, Object>> provider = (name, attrs) -> Map.of();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder().attributeProvider(provider).build();
+        assertSame(provider, config.attributeProvider());
+        assertSame(provider, config.toBuilder().build().attributeProvider());
+    }
+
+    @Test
+    void invokeAttributeProviderReturnsNullWhenAbsent() {
+        assertNull(A2ATObservabilityConfig.fromEnv().invokeAttributeProvider("SendMessage", Map.of("k", "v")));
+        assertNull(A2ATObservabilityConfig.fromEnv().invokeAttributeProvider("SendMessage", null));
+    }
+
+    @Test
+    void invokeAttributeProviderReceivesDefensiveSnapshotAndReturnsEntries() {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("k", "v");
+        List<String> names = new ArrayList<>();
+        List<Map<String, Object>> seen = new ArrayList<>();
+        A2ATObservabilityConfig config = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, snapshot) -> {
+                    names.add(name);
+                    seen.add(snapshot);
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("custom.thing", 7);
+                    return out;
+                })
+                .build();
+        Map<String, Object> result = config.invokeAttributeProvider("SendMessage", attrs);
+        assertEquals("SendMessage", names.get(0));
+        assertEquals(1, seen.size());
+        assertNotSame(attrs, seen.get(0));
+        assertEquals(Map.of("k", "v"), seen.get(0));
+        attrs.put("injected", "nope");
+        assertEquals(Map.of("k", "v"), seen.get(0));
+        assertEquals(Map.of("custom.thing", 7), result);
+        assertEquals(Map.of("custom.thing", 7), config.invokeAttributeProvider("SendMessage", null));
+    }
+
+    @Test
+    void invokeAttributeProviderSwallowsExceptionsAndNonMapReturns() {
+        A2ATObservabilityConfig throwing = A2ATObservabilityConfig.builder()
+                .attributeProvider((name, attrs) -> {
+                    throw new IllegalStateException("boom");
+                })
+                .build();
+        assertNull(throwing.invokeAttributeProvider("SendMessage", Map.of("k", "v")));
+
+        @SuppressWarnings("unchecked")
+        BiFunction<String, Map<String, Object>, Map<String, Object>> raw =
+                (BiFunction<String, Map<String, Object>, Map<String, Object>>) (BiFunction) (name, attrs) -> "not-a-map";
+        A2ATObservabilityConfig nonMap = A2ATObservabilityConfig.builder().attributeProvider(raw).build();
+        assertNull(nonMap.invokeAttributeProvider("SendMessage", Map.of("k", "v")));
     }
 }
