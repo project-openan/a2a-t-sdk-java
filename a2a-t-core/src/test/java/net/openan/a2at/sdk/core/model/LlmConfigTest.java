@@ -21,6 +21,7 @@ package net.openan.a2at.sdk.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -47,7 +48,7 @@ class LlmConfigTest {
      * Verifies that {@link LlmConfig#fromMap(Map)} applies default values when no configuration keys are provided.
      *
      * <p>Scenario: An empty map is passed to fromMap(). Expected result: All fields use predefined defaults: -
-     * provider: "openai" - model, apiKey, baseUrl: empty strings - historyWindow: 10 - maxTokens: null - temperature:
+     * provider: "openai" - model, apiKey, baseUrl: empty strings - historyWindow: 10 - maxTokens: 16384 - temperature:
      * null - timeoutSeconds: null - reasoningEffort: null - sessionMaxTotal: 300 - sessionMaxPerProvider: 100 -
      * maxAttempts: 3
      */
@@ -62,7 +63,7 @@ class LlmConfigTest {
         assertEquals("", config.apiKey());
         assertEquals("", config.baseUrl());
         assertEquals(10, config.historyWindow());
-        assertNull(config.maxTokens());
+        assertEquals(LlmConfig.DEFAULT_MAX_TOKENS, config.maxTokens());
         assertNull(config.temperature());
         assertNull(config.timeoutSeconds());
         assertEquals(false, config.disableSystemProxy());
@@ -71,6 +72,9 @@ class LlmConfigTest {
         assertEquals(300, config.sessionMaxTotal());
         assertEquals(100, config.sessionMaxPerProvider());
         assertEquals(3, config.maxAttempts());
+        assertNull(config.extraBody());
+        assertEquals("json_schema", config.responseFormat());
+        assertEquals(0, config.timeoutRetries());
     }
 
     /**
@@ -94,7 +98,10 @@ class LlmConfigTest {
                 Map.entry("A2AT_LLM_SESSION_MAX_TOTAL", "500"),
                 Map.entry("A2AT_LLM_SESSION_MAX_PER_PROVIDER", "150"),
                 Map.entry("A2AT_LLM_MAX_ATTEMPTS", "5"),
-                Map.entry("A2AT_LLM_REASONING_EFFORT", "HIGH"));
+                Map.entry("A2AT_LLM_REASONING_EFFORT", "HIGH"),
+                Map.entry("A2AT_LLM_EXTRA_BODY", "{\"chat_template_kwargs\":{\"enable_thinking\":false}}"),
+                Map.entry("A2AT_LLM_RESPONSE_FORMAT", "JSON_OBJECT"),
+                Map.entry("A2AT_LLM_TIMEOUT_RETRIES", "2"));
 
         LlmConfig config = LlmConfig.fromMap(values);
 
@@ -111,6 +118,9 @@ class LlmConfigTest {
         assertEquals(150, config.sessionMaxPerProvider());
         assertEquals(5, config.maxAttempts());
         assertEquals("HIGH", config.reasoningEffort());
+        assertEquals(Map.of("chat_template_kwargs", Map.of("enable_thinking", false)), config.extraBody());
+        assertEquals("json_object", config.responseFormat());
+        assertEquals(2, config.timeoutRetries());
     }
 
     /**
@@ -183,6 +193,52 @@ class LlmConfigTest {
 
         assertNull(absent.reasoningEffort());
         assertNull(blank.reasoningEffort());
+    }
+
+    @Test
+    void shouldPreserveNullValuedExtraBodyProperties() {
+        LlmConfig config = LlmConfig.fromMap(Map.of("A2AT_LLM_EXTRA_BODY", "{\"nullable\":null,\"enabled\":true}"));
+
+        assertTrue(config.extraBody().containsKey("nullable"));
+        assertNull(config.extraBody().get("nullable"));
+        assertEquals(true, config.extraBody().get("enabled"));
+        assertTrue(config.parseErrors().isEmpty());
+        assertThrows(
+                UnsupportedOperationException.class, () -> config.extraBody().put("other", true));
+    }
+
+    @Test
+    void shouldDisableMaxTokensCap_When_noneOrNullIsConfigured() {
+        for (String raw : List.of("none", "null", "NONE", " null ")) {
+            LlmConfig config = LlmConfig.fromMap(Map.of("A2AT_LLM_MAX_TOKENS", raw));
+
+            assertNull(config.maxTokens());
+            assertTrue(config.parseErrors().isEmpty());
+        }
+    }
+
+    @Test
+    void shouldRejectNonPositiveMaxTokens() {
+        LlmConfig config = LlmConfig.fromMap(Map.of("A2AT_LLM_MAX_TOKENS", "0"));
+
+        assertNull(config.maxTokens());
+        assertTrue(config.parseErrors().get(0).contains("greater than zero"));
+    }
+
+    @Test
+    void shouldValidateStructuredRequestOptions() {
+        LlmConfig invalid = LlmConfig.fromMap(Map.of(
+                "A2AT_LLM_EXTRA_BODY", "[]",
+                "A2AT_LLM_RESPONSE_FORMAT", "text",
+                "A2AT_LLM_TIMEOUT_RETRIES", "6"));
+
+        assertNull(invalid.extraBody());
+        assertEquals("json_schema", invalid.responseFormat());
+        assertEquals(0, invalid.timeoutRetries());
+        assertEquals(3, invalid.parseErrors().size());
+        assertTrue(invalid.parseErrors().get(0).contains("A2AT_LLM_EXTRA_BODY"));
+        assertTrue(invalid.parseErrors().get(1).contains("A2AT_LLM_RESPONSE_FORMAT"));
+        assertTrue(invalid.parseErrors().get(2).contains("A2AT_LLM_TIMEOUT_RETRIES"));
     }
 
     @Test

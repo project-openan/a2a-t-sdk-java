@@ -244,6 +244,79 @@ class DefaultStructuredPromptSlotValueExtractorTest {
     }
 
     @Test
+    void buildMessagesIncludesTerminologySectionFromTemplate() {
+        RecordingClient llmClient = new RecordingClient(
+                """
+                {
+                  "slots": {
+                    "site": "Site A"
+                  },
+                  "slot_errors": []
+                }
+                """);
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(
+                        scenarioCode,
+                        List.of(new PromptSlotDefinition(
+                                "site", true, "string", null, null, null, null, null, null, null))),
+                "Extract slots from the input.",
+                "Return slots as JSON.",
+                (scenarioCode, language) ->
+                        """
+                        # Task
+                        ## Terminology Explanation
+                        - Site: A physical network location.
+                        ## Parameters
+                        - site: The extracted value.
+                        """);
+
+        extractor.extractSlots("Analyze Site A.", "ran-energy-saving", "en-US");
+
+        String userMessage = llmClient.lastUserContent();
+        assertTrue(userMessage.contains("[terminology]\n## Terminology Explanation"));
+        assertTrue(userMessage.contains("Site: A physical network location."));
+        assertFalse(userMessage.contains("## Parameters"));
+        assertTrue(userMessage.indexOf("[slots]") < userMessage.indexOf("[terminology]"));
+    }
+
+    @Test
+    void buildMessagesIncludesChineseTerminologySectionFromTemplate() {
+        RecordingClient llmClient = new RecordingClient(
+                """
+                {
+                  "slots": {
+                    "site": "Site A"
+                  },
+                  "slot_errors": []
+                }
+                """);
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(
+                        scenarioCode,
+                        List.of(new PromptSlotDefinition(
+                                "site", true, "string", null, null, null, null, null, null, null))),
+                "Extract slots from the input.",
+                "Return slots as JSON.",
+                (scenarioCode, language) ->
+                        """
+                        # 任务
+                        ## 术语解释
+                        - 站点：物理网络位置。
+                        ## 参数
+                        - site：提取值。
+                        """);
+
+        extractor.extractSlots("分析站点 Site A。", "ran-energy-saving", "zh-CN");
+
+        String userMessage = llmClient.lastUserContent();
+        assertTrue(userMessage.contains("[terminology]\n## 术语解释"));
+        assertTrue(userMessage.contains("站点：物理网络位置。"));
+        assertFalse(userMessage.contains("## 参数"));
+    }
+
+    @Test
     void defaultExtractSlotsWithSchemaDelegatesToThreeArg() {
         RecordingClient llmClient = new RecordingClient(
                 """
@@ -271,6 +344,40 @@ class DefaultStructuredPromptSlotValueExtractorTest {
         String userMessage = llmClient.lastUserContent();
         assertFalse(userMessage.contains("[data_schema]"));
         assertEquals(Map.of("site", "Site A"), result.slots());
+    }
+
+    @Test
+    void slotExtractionSchemaIncludesUnclearIntentErrorCode() {
+        RecordingClient llmClient = new RecordingClient("{\"slots\":{\"site\":\"Site A\"},\"slot_errors\":[]}");
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(
+                        scenarioCode,
+                        List.of(new PromptSlotDefinition(
+                                "site", true, "string", null, null, null, null, null, null, null))),
+                "Extract slots from the input.",
+                "Return slots as JSON.");
+
+        extractor.extractSlots("Analyze Site A.", "ran-energy-saving", "en-US");
+
+        assertEquals(
+                List.of(
+                        "slot.not_provided",
+                        "slot.constraint_violated",
+                        "slot.intent_unclear",
+                        "missing_input",
+                        "invalid_value"),
+                schemaValue(
+                        llmClient.lastJsonSchema(),
+                        "properties",
+                        "slot_errors",
+                        "items",
+                        "properties",
+                        "code",
+                        "enum"));
+        assertEquals(
+                List.of("string", "null"),
+                schemaValue(llmClient.lastJsonSchema(), "properties", "slots", "properties", "site", "type"));
     }
 
     @Test
@@ -310,6 +417,18 @@ class DefaultStructuredPromptSlotValueExtractorTest {
     }
 
     @Test
+    void providerDelegatesToTheConfiguredLlmClient() {
+        RecordingClient llmClient = new RecordingClient("{\"slots\":{},\"slot_errors\":[]}");
+        DefaultStructuredPromptSlotValueExtractor extractor = new DefaultStructuredPromptSlotValueExtractor(
+                llmClient,
+                (scenarioCode, language) -> new PromptSlotSchema(scenarioCode, List.of()),
+                "Extract slots from the input.",
+                "Return slots as JSON.");
+
+        assertEquals("qwen-compatible", extractor.provider());
+    }
+
+    @Test
     void unknownSlotErrorCodeFallsBackToSlotRuleViolation() {
         RecordingClient llmClient = new RecordingClient(
                 """
@@ -343,14 +462,29 @@ class DefaultStructuredPromptSlotValueExtractorTest {
                 result.slotErrors().get(0).facts());
     }
 
+    private static Object schemaValue(Map<String, Object> schema, String... path) {
+        Object current = schema;
+        for (String segment : path) {
+            current = ((Map<?, ?>) current).get(segment);
+        }
+        return current;
+    }
+
     private static final class RecordingClient implements LLMClient {
 
         private final String payload;
 
         private List<Map<String, String>> lastMessages;
 
+        private Map<String, Object> lastJsonSchema;
+
         private RecordingClient(String payload) {
             this.payload = payload;
+        }
+
+        @Override
+        public String provider() {
+            return "qwen-compatible";
         }
 
         @Override
@@ -360,7 +494,12 @@ class DefaultStructuredPromptSlotValueExtractorTest {
                 Double temperature,
                 Integer maxTokens) {
             this.lastMessages = messages;
+            this.lastJsonSchema = jsonSchema;
             return new LLMResponse(payload, "test-model", Map.of("prompt_tokens", 1, "completion_tokens", 1), Map.of());
+        }
+
+        Map<String, Object> lastJsonSchema() {
+            return lastJsonSchema;
         }
 
         String lastUserContent() {

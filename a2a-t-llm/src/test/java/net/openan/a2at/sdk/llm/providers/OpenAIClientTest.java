@@ -1,6 +1,7 @@
 package net.openan.a2at.sdk.llm.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,11 +12,16 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.openai.core.JsonValue;
+import com.openai.errors.OpenAIIoException;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionMessage;
 import com.openai.models.completions.CompletionUsage;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -75,7 +81,7 @@ class OpenAIClientTest {
     }
 
     @Test
-    void structuredBuildsJsonModePayloadAndParsesJsonObjectResponse() {
+    void structuredBuildsJsonSchemaPayloadAndPassesMessagesThrough() {
         AtomicReference<ChatCompletionCreateParams> capturedParams = new AtomicReference<>();
         OpenAIClient client =
                 new OpenAIClient(config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> {
@@ -103,18 +109,32 @@ class OpenAIClientTest {
         assertEquals("gpt-4o-mini", params.model().asString());
         assertEquals(0.25d, params.temperature().orElseThrow());
         assertEquals(9L, maxTokens(params).orElseThrow());
-        assertTrue(params.responseFormat().orElseThrow().isJsonObject());
+        assertTrue(params.responseFormat().orElseThrow().isJsonSchema());
         assertEquals(
-                "json_object",
-                params.responseFormat().orElseThrow().asJsonObject()._type().convert(String.class));
-        assertEquals(3, params.messages().size());
-        assertTrue(params.messages().get(0).isSystem());
-        assertTrue(params.messages().get(0).asSystem().content().asText().contains("JSON"));
-        assertTrue(params.messages().get(1).isSystem());
-        assertTrue(params.messages().get(1).asSystem().content().asText().contains("device_type"));
-        assertTrue(params.messages().get(2).isUser());
+                "json_schema",
+                params.responseFormat().orElseThrow().asJsonSchema()._type().convert(String.class));
         assertEquals(
-                "extract router", params.messages().get(2).asUser().content().asText());
+                "structured_output",
+                params.responseFormat()
+                        .orElseThrow()
+                        .asJsonSchema()
+                        .jsonSchema()
+                        .name());
+        assertEquals(
+                "object",
+                params.responseFormat()
+                        .orElseThrow()
+                        .asJsonSchema()
+                        .jsonSchema()
+                        .schema()
+                        .orElseThrow()
+                        ._additionalProperties()
+                        .get("type")
+                        .convert(String.class));
+        assertEquals(1, params.messages().size());
+        assertTrue(params.messages().get(0).isUser());
+        assertEquals(
+                "extract router", params.messages().get(0).asUser().content().asText());
     }
 
     @Test
@@ -144,6 +164,36 @@ class OpenAIClientTest {
 
         assertEquals(0.4d, capturedParams.get().temperature().orElseThrow());
         assertEquals(128L, maxTokens(capturedParams.get()).orElseThrow());
+    }
+
+    @Test
+    void requestObserverReceivesSerializedProviderRequestBody() {
+        AtomicReference<Map<String, Object>> observedRequest = new AtomicReference<>();
+        OpenAIClient client =
+                new OpenAIClient(config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> {
+                    return chatCompletion("{}");
+                });
+        client.setRequestObserver(observedRequest::set);
+
+        client.structured(List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), 0.2d, 9);
+
+        assertEquals(
+                Map.of(
+                        "model",
+                        "gpt-4o-mini",
+                        "messages",
+                        List.of(Map.of("role", "user", "content", "extract")),
+                        "response_format",
+                        Map.of(
+                                "type",
+                                "json_schema",
+                                "json_schema",
+                                Map.of("name", "structured_output", "schema", Map.of("type", "object"))),
+                        "temperature",
+                        0.2d,
+                        "max_tokens",
+                        9),
+                observedRequest.get());
     }
 
     @Test
@@ -187,6 +237,311 @@ class OpenAIClientTest {
                 LLMRuntimeError.class,
                 () -> client.structured(
                         List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+    }
+
+    @Test
+    void extractsJsonObjectFromMarkdownCodeFence() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion("```json\n{\"device_type\":\"router\"}\n```"));
+
+        LLMResponse response = client.structured(
+                List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals("{\"device_type\":\"router\"}", response.content());
+    }
+
+    @Test
+    void extractsJsonObjectFromProseAndTracksNestedStrings() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion(
+                        "Result follows:\n{\"device_type\":\"router\",\"note\":\"use } and \\\"quotes\\\"\","
+                                + "\"nested\":{\"value\":1}}\nDone."));
+
+        LLMResponse response = client.structured(
+                List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals(
+                "{\"device_type\":\"router\",\"note\":\"use } and \\\"quotes\\\"\",\"nested\":{\"value\":1}}",
+                response.content());
+    }
+
+    @Test
+    void rejectsResponseWithoutJsonObject() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion("No structured result is available."));
+
+        LLMRuntimeError error = assertThrows(
+                LLMRuntimeError.class,
+                () -> client.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+
+        assertTrue(error.getMessage().contains("no JSON object found"));
+    }
+
+    @Test
+    void exposesConfiguredProvider() {
+        OpenAIClient client = new OpenAIClient(config("sk-test", "https://api.example.test/v1"));
+
+        assertEquals("openai", client.provider());
+    }
+
+    @Test
+    void retriesTransportTimeoutsOnlyWhenConfigured() {
+        AtomicInteger invocations = new AtomicInteger();
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", null, "json_schema", 1),
+                (runtimeConfig, requestParams) -> {
+                    if (invocations.getAndIncrement() == 0) {
+                        throw new OpenAIIoException("I/O error", new SocketTimeoutException("read timed out"));
+                    }
+                    return chatCompletion("{}");
+                });
+
+        LLMResponse response = client.structured(
+                List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals(7, response.usage().get("prompt_tokens"));
+        assertEquals(2, invocations.get());
+    }
+
+    @Test
+    void reportsExhaustedTimeoutAttempts() {
+        AtomicInteger invocations = new AtomicInteger();
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", null, "json_schema", 2),
+                (runtimeConfig, requestParams) -> {
+                    invocations.incrementAndGet();
+                    throw new OpenAIIoException("I/O error", new SocketTimeoutException("read timed out"));
+                });
+
+        LLMRuntimeError error = assertThrows(
+                LLMRuntimeError.class,
+                () -> client.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+
+        assertTrue(error.getMessage().contains("timed out after 3 attempt(s)"));
+        assertEquals(3, invocations.get());
+    }
+
+    @Test
+    void doesNotRetryArbitraryExceptionsWithNestedTimeoutCauses() {
+        AtomicInteger invocations = new AtomicInteger();
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", null, "json_schema", 2),
+                (runtimeConfig, requestParams) -> {
+                    invocations.incrementAndGet();
+                    throw new IllegalStateException(new SocketTimeoutException("nested timeout"));
+                });
+
+        LLMRuntimeError error = assertThrows(
+                LLMRuntimeError.class,
+                () -> client.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+
+        assertEquals(1, invocations.get());
+        assertTrue(error.getMessage().contains("invocation failed"));
+    }
+
+    @Test
+    void doesNotRetryOrdinaryProviderIoFailures() {
+        AtomicInteger invocations = new AtomicInteger();
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", null, "json_schema", 2),
+                (runtimeConfig, requestParams) -> {
+                    invocations.incrementAndGet();
+                    throw new OpenAIIoException("connection refused", new IOException("connection refused"));
+                });
+
+        assertThrows(
+                LLMRuntimeError.class,
+                () -> client.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+        assertEquals(1, invocations.get());
+    }
+
+    @Test
+    void doesNotRetryTimeoutsOrOtherFailuresByDefault() {
+        AtomicInteger timeoutInvocations = new AtomicInteger();
+        OpenAIClient timeoutClient =
+                new OpenAIClient(config("sk-test", "https://api.example.test/v1"), (runtimeConfig, requestParams) -> {
+                    timeoutInvocations.incrementAndGet();
+                    throw new OpenAIIoException("I/O error", new SocketTimeoutException("read timed out"));
+                });
+
+        assertThrows(
+                LLMRuntimeError.class,
+                () -> timeoutClient.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+        assertEquals(1, timeoutInvocations.get());
+
+        AtomicInteger failureInvocations = new AtomicInteger();
+        OpenAIClient failingClient = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", null, "json_schema", 2),
+                (runtimeConfig, requestParams) -> {
+                    failureInvocations.incrementAndGet();
+                    throw new IllegalArgumentException("bad request");
+                });
+
+        assertThrows(
+                LLMRuntimeError.class,
+                () -> failingClient.structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null));
+        assertEquals(1, failureInvocations.get());
+    }
+
+    @Test
+    void forwardsExtraBodyAndSupportsPortableJsonObjectMode() {
+        AtomicReference<Map<String, Object>> observedRequest = new AtomicReference<>();
+        Map<String, Object> extraBody = Map.of("chat_template_kwargs", Map.of("enable_thinking", false));
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", extraBody, "json_object", 0),
+                (runtimeConfig, requestParams) -> chatCompletion("{}"));
+        client.setRequestObserver(observedRequest::set);
+
+        client.structured(List.of(Map.of("role", "user", "content", "validate")), Map.of("type", "object"), null, null);
+
+        assertEquals(Map.of("type", "json_object"), observedRequest.get().get("response_format"));
+        assertEquals(
+                extraBody.get("chat_template_kwargs"), observedRequest.get().get("chat_template_kwargs"));
+    }
+
+    @Test
+    void forwardsJsonNullExtraBodyValues() {
+        AtomicReference<Map<String, Object>> observedRequest = new AtomicReference<>();
+        Map<String, Object> extraBody = new LinkedHashMap<>();
+        extraBody.put("nullable", null);
+        extraBody.put("enabled", true);
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1", extraBody, "json_schema", 0),
+                (runtimeConfig, requestParams) -> chatCompletion("{}"));
+        client.setRequestObserver(observedRequest::set);
+
+        client.structured(List.of(Map.of("role", "user", "content", "validate")), Map.of("type", "object"), null, null);
+
+        assertTrue(observedRequest.get().containsKey("nullable"));
+        assertEquals(null, observedRequest.get().get("nullable"));
+        assertEquals(true, observedRequest.get().get("enabled"));
+    }
+
+    @Test
+    void reportsEmptyUsageWhenProviderOmitsIt() {
+        OpenAIClient client = new OpenAIClient(
+                config("sk-test", "https://api.example.test/v1"),
+                (runtimeConfig, requestParams) -> chatCompletion("{}", null));
+
+        LLMResponse response = client.structured(
+                List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertTrue(response.usage().isEmpty());
+    }
+
+    @Test
+    void reportsOpenAiAndDeepSeekCachedTokenUsage() {
+        CompletionUsage openAiUsage = CompletionUsage.builder()
+                .promptTokens(793)
+                .completionTokens(2)
+                .totalTokens(795)
+                .promptTokensDetails(CompletionUsage.PromptTokensDetails.builder()
+                        .cachedTokens(768)
+                        .build())
+                .build();
+        CompletionUsage deepSeekUsage = CompletionUsage.builder()
+                .promptTokens(10)
+                .completionTokens(1)
+                .totalTokens(11)
+                .putAdditionalProperty("prompt_cache_hit_tokens", JsonValue.from(8))
+                .build();
+
+        LLMResponse openAiResponse = new OpenAIClient(
+                        config("sk-test", "https://api.example.test/v1"),
+                        (runtimeConfig, requestParams) -> chatCompletion("{}", openAiUsage))
+                .structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+        LLMResponse deepSeekResponse = new OpenAIClient(
+                        config("sk-test", "https://api.example.test/v1"),
+                        (runtimeConfig, requestParams) -> chatCompletion("{}", deepSeekUsage))
+                .structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals(768, openAiResponse.usage().get("cached"));
+        assertEquals(8, deepSeekResponse.usage().get("cached"));
+    }
+
+    @Test
+    void omitsUnreportedCacheCountButPreservesAReportedMiss() {
+        CompletionUsage cacheMiss = CompletionUsage.builder()
+                .promptTokens(11)
+                .completionTokens(2)
+                .totalTokens(13)
+                .promptTokensDetails(CompletionUsage.PromptTokensDetails.builder()
+                        .cachedTokens(0)
+                        .build())
+                .putAdditionalProperty("prompt_cache_hit_tokens", JsonValue.from(8))
+                .build();
+
+        LLMResponse cacheMissResponse = new OpenAIClient(
+                        config("sk-test", "https://api.example.test/v1"),
+                        (runtimeConfig, requestParams) -> chatCompletion("{}", cacheMiss))
+                .structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        LLMResponse noCacheResponse = new OpenAIClient(
+                        config("sk-test", "https://api.example.test/v1"),
+                        (runtimeConfig, requestParams) -> chatCompletion("{}"))
+                .structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals(0, cacheMissResponse.usage().get("cached"));
+        assertFalse(noCacheResponse.usage().containsKey("cached"));
+    }
+
+    @Test
+    void ignoresMalformedOrOverflowingDeepSeekCacheCounts() {
+        List<Object> invalidValues = List.of(true, "8", 8.0d, new BigInteger("2147483648"));
+        for (Object invalidValue : invalidValues) {
+            CompletionUsage usage = CompletionUsage.builder()
+                    .promptTokens(10)
+                    .completionTokens(1)
+                    .totalTokens(11)
+                    .putAdditionalProperty("prompt_cache_hit_tokens", JsonValue.from(invalidValue))
+                    .build();
+
+            LLMResponse response = new OpenAIClient(
+                            config("sk-test", "https://api.example.test/v1"),
+                            (runtimeConfig, requestParams) -> chatCompletion("{}", usage))
+                    .structured(
+                            List.of(Map.of("role", "user", "content", "extract")),
+                            Map.of("type", "object"),
+                            null,
+                            null);
+
+            assertFalse(response.usage().containsKey("cached"), String.valueOf(invalidValue));
+            assertEquals(11, response.usage().get("total_tokens"));
+        }
+    }
+
+    @Test
+    void fallsBackToDeepSeekCacheCountWhenOpenAiValueOverflows() {
+        CompletionUsage usage = CompletionUsage.builder()
+                .promptTokens(10)
+                .completionTokens(1)
+                .totalTokens(11)
+                .promptTokensDetails(CompletionUsage.PromptTokensDetails.builder()
+                        .cachedTokens((long) Integer.MAX_VALUE + 1)
+                        .build())
+                .putAdditionalProperty("prompt_cache_hit_tokens", JsonValue.from(8))
+                .build();
+
+        LLMResponse response = new OpenAIClient(
+                        config("sk-test", "https://api.example.test/v1"),
+                        (runtimeConfig, requestParams) -> chatCompletion("{}", usage))
+                .structured(
+                        List.of(Map.of("role", "user", "content", "extract")), Map.of("type", "object"), null, null);
+
+        assertEquals(8, response.usage().get("cached"));
     }
 
     @Test
@@ -243,6 +598,28 @@ class OpenAIClientTest {
                 "openai", "gpt-4o-mini", apiKey, baseUrl, 10, null, null, null, 300, 100, false, true, false, null);
     }
 
+    private static LLMClientConfig config(
+            String apiKey, String baseUrl, Map<String, Object> extraBody, String responseFormat, int timeoutRetries) {
+        return new LLMClientConfig(
+                "openai",
+                "gpt-4o-mini",
+                apiKey,
+                baseUrl,
+                10,
+                null,
+                null,
+                null,
+                300,
+                100,
+                false,
+                true,
+                false,
+                null,
+                extraBody,
+                responseFormat,
+                timeoutRetries);
+    }
+
     private static LLMClientConfig config(String apiKey, String baseUrl, boolean detailLogEnabled) {
         return new LLMClientConfig(
                 "openai",
@@ -286,7 +663,7 @@ class OpenAIClientTest {
                 requestLine,
                 "provider=openai",
                 "model=gpt-4o-mini",
-                "messages=3",
+                "messages=1",
                 "chars=",
                 "temperature=0.25",
                 "max_tokens=9");
@@ -328,11 +705,8 @@ class OpenAIClientTest {
                 .filter(line -> line.contains("event=request_body"))
                 .findFirst()
                 .orElseThrow();
-        assertContains(
-                requestBodyLine,
-                "extract the device type here please",
-                "device_type",
-                "Return a valid JSON object string");
+        assertContains(requestBodyLine, "extract the device type here please");
+        assertTrue(!requestBodyLine.contains("Return a valid JSON object string"));
         String responseBodyLine = messages.stream()
                 .filter(line -> line.contains("event=response_body"))
                 .findFirst()
@@ -391,7 +765,17 @@ class OpenAIClientTest {
     }
 
     private static ChatCompletion chatCompletion(String content) {
-        return ChatCompletion.builder()
+        return chatCompletion(
+                content,
+                CompletionUsage.builder()
+                        .promptTokens(7)
+                        .completionTokens(2)
+                        .totalTokens(9)
+                        .build());
+    }
+
+    private static ChatCompletion chatCompletion(String content, CompletionUsage usage) {
+        ChatCompletion.Builder builder = ChatCompletion.builder()
                 .id("chatcmpl_123")
                 .addChoice(ChatCompletion.Choice.builder()
                         .finishReason(ChatCompletion.Choice.FinishReason.STOP)
@@ -405,13 +789,11 @@ class OpenAIClientTest {
                         .build())
                 .created(1L)
                 .model("gpt-4o-mini")
-                .object_(jsonString("chat.completion"))
-                .usage(CompletionUsage.builder()
-                        .promptTokens(7)
-                        .completionTokens(2)
-                        .totalTokens(9)
-                        .build())
-                .build();
+                .object_(jsonString("chat.completion"));
+        if (usage != null) {
+            builder.usage(usage);
+        }
+        return builder.build();
     }
 
     private static JsonValue jsonString(String value) {

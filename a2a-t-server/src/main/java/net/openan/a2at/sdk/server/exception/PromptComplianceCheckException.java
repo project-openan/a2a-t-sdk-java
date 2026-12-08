@@ -66,6 +66,25 @@ public final class PromptComplianceCheckException extends A2ATBusinessException 
     }
 
     /**
+     * Creates a rendered compliance-check exception and retains its root cause.
+     *
+     * @param entry catalog entry identifying the failure
+     * @param language message language, for example {@code zh-CN}; null or blank falls back to {@code en-US}
+     * @param facts fact values keyed by fact parameter name, may be null
+     * @param stage compliance stage where the failure occurred
+     * @param cause root cause
+     */
+    public PromptComplianceCheckException(
+            ErrorCatalog entry,
+            @Nullable String language,
+            @Nullable Map<String, String> facts,
+            String stage,
+            Throwable cause) {
+        super(entry.getCode(), ErrorMessages.render(entry, language, facts), facts, cause);
+        this.stage = stage;
+    }
+
+    /**
      * Returns the compliance stage where the failure occurred.
      *
      * @return failure stage

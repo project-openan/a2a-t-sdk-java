@@ -31,6 +31,7 @@ The A2A-T SDK exposes exactly two public entry points: the client entry `A2ATCli
 
 **Common Data Types and Conventions**
 
+- **Configuration sources:** `new A2ATClient()` and `new A2ATServer()` read the optional `./.env` file plus same-named OS environment variables; explicit `Path` constructors remain available. Precedence is **keys defined in the file > same-named environment variables > SDK defaults**. `KEY=` is an explicit empty value and does not fall back to the environment; `${VAR}` interpolation is supported in file values. A missing default file is allowed, while an explicitly supplied missing file throws `ConfigFileNotFoundException`. Configuration is captured at construction.
 - **Negotiation session context:** `NegotiationContext(id, round, maxRounds)` (id in UUID form, round starting at 1, default round budget `DEFAULT_MAX_ROUNDS = 5`); it travels with the message metadata and never goes through the LLM. `NegotiationContext.of(id, round)` uses the default budget, and `nextRound()` advances the round.
 - **Exception hierarchy:** every SDK processing failure is a subclass of `A2ATError`; catching `A2ATError` covers all processing failures, and `getCode()` returns the machine-readable error code. All messages are rendered by the SDK from per-code message templates and follow `A2AT_LANGUAGE`. The following business exceptions extend `A2ATBusinessException` and additionally expose `getFacts()` carrying the structured fact values behind the rendered message:
   - Generation failures throw `PromptGenerationException` (Task-T / Notification-T / Authorization-T) or `NegotiationGenerationException` (Negotiation-T);
@@ -69,6 +70,7 @@ The A2A-T SDK exposes exactly two public entry points: the client entry `A2ATCli
 
 - Some APIs involve LLM calls. Control the call rate and concurrency of these APIs according to the concurrency capacity of the connected model service and your business time-limit requirements.
 - APIs that involve LLM calls guard the length of text `text` inputs: when the input exceeds the `A2AT_INPUT_TEXT_MAX_CHARS` characters configured in `client.env` or `server.env`, the error code `input.text_too_long` is reported; the default value of this configuration item is 16384 (16×1024). Structured data that involves no LLM calls is not subject to this limit.
+- The SDK is stateless: negotiation session state travels with the A2A-T metadata (`negotiationContext`) of each message and is not stored inside the SDK; the legacy `startNegotiation` / `receiveNegotiation` / `continueNegotiation` state-machine negotiation APIs were deprecated since v1.1.0 and removed in v1.2.2.
 
 ## 1.3 API Description
 
@@ -1639,7 +1641,7 @@ result.failure() =
 
 | Code | Category | Message (en-US) | Message (zh-CN) |
 | ---- | -------- | ---------------- | --------------- |
-| `template.not_found` | BUSINESS | Template '{template_uri}' does not support language '{language}'; check the template URI and language setting | 模板「{template_uri}」不支持语言「{language}」,请检查模板标识与语言配置 |
+| `template.not_found` | BUSINESS | Template '{template_uri}' does not exist | 模板「{template_uri}」不存在 |
 | `template.render_failed` | BUSINESS | Failed to render template '{template_uri}': {reason} | 模板「{template_uri}」渲染失败:{reason} |
 | `template.load_failed` | INFRA | Failed to read template resource '{resource_path}' | 模板资源「{resource_path}」读取失败 |
 | `slot.schema_not_found` | BUSINESS | Template '{template_uri}' is missing its slot schema (language '{language}') | 模板「{template_uri}」缺少参数定义文件(语言「{language}」) |

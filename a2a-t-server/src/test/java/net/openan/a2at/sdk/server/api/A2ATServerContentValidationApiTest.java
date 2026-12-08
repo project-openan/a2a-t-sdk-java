@@ -80,13 +80,6 @@ class A2ATServerContentValidationApiTest {
     }
 
     @Test
-    void getPromptStillThrowsOnNullTemplateUri() throws IOException {
-        A2ATServer server = new A2ATServer(writeEnv());
-
-        assertThrows(NullPointerException.class, () -> server.getPrompt(null));
-    }
-
-    @Test
     void generateNegotiationProposePromptFromDataRejectsMalformedTemplateUri() throws IOException {
         A2ATServer server = new A2ATServer(writeEnv());
 
@@ -123,25 +116,6 @@ class A2ATServerContentValidationApiTest {
         assertTrue(error.getMessage().contains("Unparseable template URI"));
     }
 
-    @Test
-    void getPromptRejectsMalformedTemplateUri() throws IOException {
-        A2ATServer server = new A2ATServer(writeEnv());
-
-        IllegalArgumentException error =
-                assertThrows(IllegalArgumentException.class, () -> server.getPrompt("not-a-template-uri"));
-
-        assertTrue(error.getMessage().contains("Unparseable template URI"));
-    }
-
-    @Test
-    void getPromptRejectsBlankTemplateUri() throws IOException {
-        A2ATServer server = new A2ATServer(writeEnv());
-
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> server.getPrompt("   "));
-
-        assertTrue(error.getMessage().contains("Unparseable template URI"));
-    }
-
     private static Path writeEnv() throws IOException {
         Path tempDir = Files.createTempDirectory("a2at-server-content-validation-env");
         Path envFile = tempDir.resolve("server.env");
@@ -155,8 +129,6 @@ class A2ATServerContentValidationApiTest {
                 A2AT_LLM_MODEL=example-model
                 A2AT_LLM_BASE_URL=https://llm.example.test/v1
                 A2AT_LLM_API_KEY=test-key
-                A2AT_NEGOTIATION_STATE_STORE_TYPE=in_memory
-                A2AT_PROMPT_COMPLIANCE_ENABLED=false
                 """);
         return envFile;
     }

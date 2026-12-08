@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import net.openan.a2at.sdk.client.model.PromptGenerationResult;
 import net.openan.a2at.sdk.client.prompt.assembly.DefaultA2ATClientBuilder;
 import net.openan.a2at.sdk.client.prompt.orchestration.ClientPromptGenerationOrchestrator;
@@ -32,49 +33,114 @@ import net.openan.a2at.sdk.core.model.FilledParamData;
 import net.openan.a2at.sdk.core.model.MetadataContent;
 import net.openan.a2at.sdk.core.model.PromptTemplate;
 import net.openan.a2at.sdk.core.model.TemplateUri;
+import net.openan.a2at.sdk.core.telemetry.TelemetryHook;
+import net.openan.a2at.sdk.core.telemetry.TelemetryOperation;
 import net.openan.a2at.sdk.negotiation.content.NegotiationAbortData;
 import net.openan.a2at.sdk.negotiation.content.NegotiationEndingData;
 import net.openan.a2at.sdk.negotiation.content.NegotiationProposeData;
 import net.openan.a2at.sdk.negotiation.generation.NegotiationContentService;
-import net.openan.a2at.sdk.negotiation.runtime.RoleBoundNegotiationOrchestrator;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationContext;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationStatus;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationType;
 import net.openan.a2at.sdk.prompt.resources.catalog.TemplateQueryService;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * High-level client facade for prompt generation and negotiation APIs. The caller provides the {@code .env} file path
- * explicitly, typically after copying the repository {@code env.example}.
+ * High-level client facade for prompt generation and negotiation APIs. Configuration is read from an optional `.env`
+ * file and same-named OS environment variables when no path is supplied, or from an explicit `.env` file overlaid on
+ * the environment.
  *
  * @since 2026-06
  */
 public final class A2ATClient {
 
-    private final ClientPromptGenerationOrchestrator promptGenerationOrchestrator;
+    private static final Logger LOGGER = LoggerFactory.getLogger(A2ATClient.class);
 
-    private final RoleBoundNegotiationOrchestrator negotiationOrchestrator;
+    private final ClientPromptGenerationOrchestrator promptGenerationOrchestrator;
 
     private final NegotiationContentService negotiationContentService;
 
     private final TemplateQueryService templateQueryService;
 
+    private final TelemetryHook hook;
+
     /**
-     * Creates a client facade from one user-supplied {@code .env} path.
+     * Creates a client facade from the optional default `.env` file and OS environment variables without telemetry
+     * observation. A missing default file is allowed.
+     */
+    public A2ATClient() {
+        this(null, null);
+    }
+
+    /**
+     * Creates a client facade from the optional default `.env` file and OS environment variables with telemetry
+     * observation. A missing default file is allowed.
+     *
+     * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
+     */
+    public A2ATClient(@Nullable TelemetryHook hook) {
+        this(null, hook);
+    }
+
+    /**
+     * Creates a client facade from one user-supplied {@code .env} path and OS environment variables without telemetry
+     * observation. File values take precedence and the explicit file must exist.
      *
      * @param envPath user-supplied {@code .env} file path
      */
     public A2ATClient(Path envPath) {
-        Path resolvedEnvPath = envPath.toAbsolutePath().normalize();
-        A2ATConfig config =
-                A2ATConfig.resolvePromptResourceLocalRootDir(A2ATConfig.load(resolvedEnvPath), resolvedEnvPath);
+        this(envPath, null);
+    }
+
+    /**
+     * Creates a client facade from one user-supplied {@code .env} path and OS environment variables with an optional
+     * telemetry hook observing every facade operation. File values, including explicit empty values, take precedence.
+     *
+     * @param envPath user-supplied {@code .env} file path, or {@code null} to use the optional default `.env`
+     * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
+     */
+    public A2ATClient(@Nullable Path envPath, @Nullable TelemetryHook hook) {
+        boolean useDefaultPath = envPath == null;
+        Path resolvedEnvPath = useDefaultPath
+                ? A2ATConfig.defaultEnvPath()
+                : Objects.requireNonNull(envPath, "envPath").toAbsolutePath().normalize();
+        A2ATConfig loadedConfig = useDefaultPath ? A2ATConfig.load() : A2ATConfig.load(resolvedEnvPath);
+        A2ATConfig config = A2ATConfig.resolvePromptResourceLocalRootDir(loadedConfig, resolvedEnvPath);
         DefaultA2ATClientBuilder builder =
                 DefaultA2ATClientBuilder.builder().envPath(resolvedEnvPath).config(config);
+        this.hook = hook == null ? TelemetryHook.NO_OP : hook;
         this.promptGenerationOrchestrator = builder.buildPromptGenerationOrchestrator();
-        this.negotiationOrchestrator = builder.buildNegotiationOrchestrator();
         this.negotiationContentService =
                 new NegotiationContentService(builder.buildNegotiationGenerationOrchestrator());
         this.templateQueryService = builder.buildTemplateQueryService();
+    }
+
+    private <T> T observed(String method, Supplier<T> action) {
+        TelemetryOperation started;
+        try {
+            started = hook.startSdkOperation("client", method);
+        } catch (RuntimeException error) {
+            LOGGER.warn("a2at: startSdkOperation failed; telemetry disabled for this call", error);
+            started = TelemetryOperation.NO_OP;
+        }
+        try (TelemetryOperation operation = started) {
+            try {
+                T result = action.get();
+                try {
+                    operation.markSuccess();
+                } catch (RuntimeException callbackError) {
+                    LOGGER.warn("a2at: telemetry hook callback failed", callbackError);
+                }
+                return result;
+            } catch (RuntimeException error) {
+                try {
+                    operation.markError(error);
+                } catch (RuntimeException callbackError) {
+                    LOGGER.warn("a2at: telemetry hook callback failed", callbackError);
+                }
+                throw error;
+            }
+        }
     }
 
     /**
@@ -87,7 +153,7 @@ public final class A2ATClient {
      *     the limit yields the failure code {@code input.text_too_long}
      */
     public PromptGenerationResult generateTaskPrompt(Object userInput) {
-        return promptGenerationOrchestrator.generateTaskPrompt(userInput);
+        return observed("generateTaskPrompt", () -> promptGenerationOrchestrator.generateTaskPrompt(userInput));
     }
 
     /**
@@ -106,9 +172,11 @@ public final class A2ATClient {
      *     {@code input.text_too_long} when the text exceeds the configured maximum length
      */
     public MetadataContent generateTaskPromptFromText(@NonNull String text, @NonNull String templateUri) {
-        Objects.requireNonNull(text, "text");
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return promptGenerationOrchestrator.generateTaskPromptFromText(text, parsedTemplateUri);
+        return observed("generateTaskPromptFromText", () -> {
+            Objects.requireNonNull(text, "text");
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return promptGenerationOrchestrator.generateTaskPromptFromText(text, parsedTemplateUri);
+        });
     }
 
     /**
@@ -128,10 +196,12 @@ public final class A2ATClient {
      */
     public MetadataContent generateTaskPromptFromDataWithSchema(
             @NonNull Map<String, Object> data, @NonNull Map<String, Object> schema, @NonNull String templateUri) {
-        Objects.requireNonNull(data, "data");
-        Objects.requireNonNull(schema, "schema");
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return promptGenerationOrchestrator.generateTaskPromptFromDataWithSchema(data, schema, parsedTemplateUri);
+        return observed("generateTaskPromptFromDataWithSchema", () -> {
+            Objects.requireNonNull(data, "data");
+            Objects.requireNonNull(schema, "schema");
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return promptGenerationOrchestrator.generateTaskPromptFromDataWithSchema(data, schema, parsedTemplateUri);
+        });
     }
 
     /**
@@ -153,9 +223,11 @@ public final class A2ATClient {
      *     {@code input.text_too_long} when the text exceeds the configured maximum length
      */
     public MetadataContent generateAuthPromptFromText(@NonNull String text, @NonNull String templateUri) {
-        Objects.requireNonNull(text, "text");
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return promptGenerationOrchestrator.generateAuthPromptFromText(text, parsedTemplateUri);
+        return observed("generateAuthPromptFromText", () -> {
+            Objects.requireNonNull(text, "text");
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return promptGenerationOrchestrator.generateAuthPromptFromText(text, parsedTemplateUri);
+        });
     }
 
     /**
@@ -178,10 +250,12 @@ public final class A2ATClient {
      */
     public MetadataContent generateAuthPromptFromDataWithSchema(
             @NonNull Map<String, Object> data, @NonNull Map<String, Object> schema, @NonNull String templateUri) {
-        Objects.requireNonNull(data, "data");
-        Objects.requireNonNull(schema, "schema");
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return promptGenerationOrchestrator.generateAuthPromptFromDataWithSchema(data, schema, parsedTemplateUri);
+        return observed("generateAuthPromptFromDataWithSchema", () -> {
+            Objects.requireNonNull(data, "data");
+            Objects.requireNonNull(schema, "schema");
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return promptGenerationOrchestrator.generateAuthPromptFromDataWithSchema(data, schema, parsedTemplateUri);
+        });
     }
 
     /**
@@ -200,9 +274,11 @@ public final class A2ATClient {
      *     {@code input.text_too_long} when the text exceeds the configured maximum length
      */
     public MetadataContent generateNotificationPromptFromText(@NonNull String text, @NonNull String templateUri) {
-        Objects.requireNonNull(text, "text");
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return promptGenerationOrchestrator.generateNotificationPromptFromText(text, parsedTemplateUri);
+        return observed("generateNotificationPromptFromText", () -> {
+            Objects.requireNonNull(text, "text");
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return promptGenerationOrchestrator.generateNotificationPromptFromText(text, parsedTemplateUri);
+        });
     }
 
     /**
@@ -222,46 +298,13 @@ public final class A2ATClient {
      */
     public MetadataContent generateNotificationPromptFromDataWithSchema(
             @NonNull Map<String, Object> data, @NonNull Map<String, Object> schema, @NonNull String templateUri) {
-        Objects.requireNonNull(data, "data");
-        Objects.requireNonNull(schema, "schema");
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return promptGenerationOrchestrator.generateNotificationPromptFromDataWithSchema(data, schema, parsedTemplateUri);
-    }
-
-    /**
-     * Starts a new negotiation payload for the requested negotiation type.
-     *
-     * @param type negotiation type to initiate
-     * @param contentText human-readable negotiation message
-     * @param facts structured facts attached to the payload
-     * @return transport payload representing the initial negotiation turn
-     */
-    public Map<String, Object> startNegotiation(NegotiationType type, String contentText, Map<String, Object> facts) {
-        return negotiationOrchestrator.startNegotiation(type, contentText, facts);
-    }
-
-    /**
-     * Processes a received negotiation message using its transport context payload.
-     *
-     * @param message received negotiation message
-     * @param context transport context payload associated with the message
-     * @return normalized payload describing the receive result
-     */
-    public Map<String, Object> receiveNegotiation(String message, Map<String, Object> context) {
-        return negotiationOrchestrator.receiveNegotiation(message, context);
-    }
-
-    /**
-     * Continues an existing negotiation with a locally stored context snapshot.
-     *
-     * @param context current negotiation context
-     * @param status next status to emit
-     * @param contentText continuation message content
-     * @return transport payload representing the next negotiation turn
-     */
-    public Map<String, Object> continueNegotiation(
-            NegotiationContext context, NegotiationStatus status, String contentText) {
-        return negotiationOrchestrator.continueNegotiation(context, status, contentText);
+        return observed("generateNotificationPromptFromDataWithSchema", () -> {
+            Objects.requireNonNull(data, "data");
+            Objects.requireNonNull(schema, "schema");
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return promptGenerationOrchestrator.generateNotificationPromptFromDataWithSchema(
+                    data, schema, parsedTemplateUri);
+        });
     }
 
     /**
@@ -285,8 +328,10 @@ public final class A2ATClient {
      */
     public MetadataContent generateNegotiationProposePromptFromData(
             @NonNull NegotiationProposeData data, @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateProposeFromData(data, parsedTemplateUri);
+        return observed("generateNegotiationProposePromptFromData", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateProposeFromData(data, parsedTemplateUri);
+        });
     }
 
     /**
@@ -310,8 +355,10 @@ public final class A2ATClient {
      */
     public MetadataContent generateNegotiationAcceptPromptFromData(
             @NonNull NegotiationEndingData data, @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateAcceptFromData(data, parsedTemplateUri);
+        return observed("generateNegotiationAcceptPromptFromData", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateAcceptFromData(data, parsedTemplateUri);
+        });
     }
 
     /**
@@ -335,8 +382,10 @@ public final class A2ATClient {
      */
     public MetadataContent generateNegotiationRejectPromptFromData(
             @NonNull NegotiationEndingData data, @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateRejectFromData(data, parsedTemplateUri);
+        return observed("generateNegotiationRejectPromptFromData", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateRejectFromData(data, parsedTemplateUri);
+        });
     }
 
     /**
@@ -358,8 +407,10 @@ public final class A2ATClient {
      */
     public MetadataContent generateNegotiationAbortPromptFromData(
             @NonNull NegotiationAbortData data, @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateAbortFromData(data, parsedTemplateUri);
+        return observed("generateNegotiationAbortPromptFromData", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateAbortFromData(data, parsedTemplateUri);
+        });
     }
 
     /**
@@ -389,8 +440,10 @@ public final class A2ATClient {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateProposeFromText(text, context, parsedTemplateUri);
+        return observed("generateNegotiationProposePromptFromText", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateProposeFromText(text, context, parsedTemplateUri);
+        });
     }
 
     /**
@@ -420,8 +473,10 @@ public final class A2ATClient {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateAcceptFromText(text, context, parsedTemplateUri);
+        return observed("generateNegotiationAcceptPromptFromText", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateAcceptFromText(text, context, parsedTemplateUri);
+        });
     }
 
     /**
@@ -451,8 +506,10 @@ public final class A2ATClient {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateRejectFromText(text, context, parsedTemplateUri);
+        return observed("generateNegotiationRejectPromptFromText", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateRejectFromText(text, context, parsedTemplateUri);
+        });
     }
 
     /**
@@ -482,8 +539,10 @@ public final class A2ATClient {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.generateAbortFromText(text, context, parsedTemplateUri);
+        return observed("generateNegotiationAbortPromptFromText", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.generateAbortFromText(text, context, parsedTemplateUri);
+        });
     }
 
     /**
@@ -493,11 +552,14 @@ public final class A2ATClient {
      * templates of extensions added later are included automatically. Templates that exist nowhere for the language are
      * skipped and an empty list is returned when no template can be loaded at all.
      *
+     * <p>This is an SDK-internal query and not part of the public API; it carries no cross-version compatibility
+     * guarantee.
+     *
      * @return loadable templates of the configured language across all extensions, sorted by template URI; empty when
      *     none can be loaded
      */
-    public List<PromptTemplate> getPrompts() {
-        return templateQueryService.getPrompts();
+    private List<PromptTemplate> getPrompts() {
+        return observed("getPrompts", () -> templateQueryService.getPrompts());
     }
 
     /**
@@ -506,15 +568,20 @@ public final class A2ATClient {
      * <p>This query never throws for a well-formed template URI: a missing template yields an empty result together
      * with a warning log instead of a failure.
      *
+     * <p>This is an SDK-internal query and not part of the public API; it carries no cross-version compatibility
+     * guarantee.
+     *
      * @param templateUri template URI string such as {@code Negotiation-T/target-negotiation/propose/v1} or
      *     {@code Task-T/network-layer/ran-energy-saving/v1}
      * @return the addressed template, or an empty optional when no template exists for it in the configured language
      * @throws NullPointerException if the template URI is null
      * @throws IllegalArgumentException if the template URI is blank or malformed
      */
-    public Optional<PromptTemplate> getPrompt(@NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return templateQueryService.getPrompt(parsedTemplateUri);
+    private Optional<PromptTemplate> getPrompt(@NonNull String templateUri) {
+        return observed("getPrompt", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return templateQueryService.getPrompt(parsedTemplateUri);
+        });
     }
 
     /**
@@ -553,9 +620,11 @@ public final class A2ATClient {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.validateProposePromptAndDataFilling(
-                prompt, context, schema, parsedTemplateUri);
+        return observed("validateProposePromptAndDataFilling", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.validateProposePromptAndDataFilling(
+                    prompt, context, schema, parsedTemplateUri);
+        });
     }
 
     /**
@@ -592,8 +661,11 @@ public final class A2ATClient {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.validateAcceptPromptAndDataFilling(prompt, context, schema, parsedTemplateUri);
+        return observed("validateAcceptPromptAndDataFilling", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.validateAcceptPromptAndDataFilling(
+                    prompt, context, schema, parsedTemplateUri);
+        });
     }
 
     /**
@@ -630,8 +702,11 @@ public final class A2ATClient {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.validateRejectPromptAndDataFilling(prompt, context, schema, parsedTemplateUri);
+        return observed("validateRejectPromptAndDataFilling", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.validateRejectPromptAndDataFilling(
+                    prompt, context, schema, parsedTemplateUri);
+        });
     }
 
     /**
@@ -667,8 +742,11 @@ public final class A2ATClient {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
-        return negotiationContentService.validateAbortPromptAndDataFilling(prompt, context, schema, parsedTemplateUri);
+        return observed("validateAbortPromptAndDataFilling", () -> {
+            TemplateUri parsedTemplateUri = parseTemplateUri(templateUri);
+            return negotiationContentService.validateAbortPromptAndDataFilling(
+                    prompt, context, schema, parsedTemplateUri);
+        });
     }
 
     private static TemplateUri parseTemplateUri(String templateUri) {

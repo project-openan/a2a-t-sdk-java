@@ -31,6 +31,7 @@ A2A-T SDK 对外仅提供两个入口：客户端入口 `A2ATClient`（提示词
 
 **公共数据类型与约定**
 
+- **配置来源：**`new A2ATClient()` 与 `new A2ATServer()` 读取可选的 `./.env` 及同名 OS 环境变量，也可继续使用显式 `Path` 构造函数。优先级为**文件中的键 > 同名环境变量 > SDK 默认值**。`KEY=` 是显式空值，不回退到环境变量；文件值支持 `${VAR}` 插值。默认文件可缺失，显式指定的文件缺失仍抛 `ConfigFileNotFoundException`。配置在构造时读取并固定。
 - **协商会话上下文：**`NegotiationContext(id, round, maxRounds)`（id 为 UUID 形态、round 从 1 起、默认轮次 `DEFAULT_MAX_ROUNDS = 5`），随消息 metadata 传输、不经 LLM；`NegotiationContext.of(id, round)` 使用默认轮次，`nextRound()` 推进轮次。
 - **异常体系：** 所有 SDK 处理失败均为 `A2ATError` 子类，捕获 `A2ATError` 即可覆盖全部处理失败，`getCode()` 获取机器可读错误码。所有消息均由 SDK 按错误码模板渲染，语言跟随 `A2AT_LANGUAGE`。如下业务异常均继承 `A2ATBusinessException`，额外提供 `getFacts()` 返回渲染消息所依据的结构化事实值；
   - 模板生成失败抛 `PromptGenerationException`（Task-T / Notification-T / Authorization-T）或 `NegotiationGenerationException`（Negotiation-T）。
@@ -68,6 +69,7 @@ A2A-T SDK 对外仅提供两个入口：客户端入口 `A2ATClient`（提示词
 
 - 部分接口涉及到LLM调用，使用时需根据对所接模型服务可提供的并发能力，结合业务时限要求，控制使用API时的调用频率和并发。
 - 涉及到LLM调用的API针对文本`text`输入会做长度防护，在输入超过`client.env`或`server.env`中配置的 `A2AT_INPUT_TEXT_MAX_CHARS` 字符时，会报错误码 `input.text_too_long` ，该配置项默认配置为 16384（16×1024）；不涉及LLM调用的结构化数据不受此限制。
+- SDK 无状态：协商会话状态随每条消息的 A2A-T metadata（`negotiationContext`）往返，不保存在 SDK 内部；旧的 `startNegotiation` / `receiveNegotiation` / `continueNegotiation` 状态机协商 API 自 v1.1.0 起废弃，已在 v1.2.2 版本删除。
 
 ## 1.3 API说明
 
@@ -1630,7 +1632,7 @@ result.failure() =
 
 | 错误码                                    | 类别     | 消息（zh-CN）                                                | 消息（en-US）                                                |
 | ----------------------------------------- | -------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `template.not_found`                      | BUSINESS | 模板「{template_uri}」不支持语言「{language}」,请检查模板标识与语言配置 | Template '{template_uri}' does not support language '{language}'; check the template URI and language setting |
+| `template.not_found`                      | BUSINESS | 模板「{template_uri}」不存在 | Template '{template_uri}' does not exist |
 | `template.render_failed`                  | BUSINESS | 模板「{template_uri}」渲染失败:{reason}                      | Failed to render template '{template_uri}': {reason}         |
 | `template.load_failed`                    | INFRA    | 模板资源「{resource_path}」读取失败                          | Failed to read template resource '{resource_path}'           |
 | `slot.schema_not_found`                   | BUSINESS | 模板「{template_uri}」缺少参数定义文件(语言「{language}」)   | Template '{template_uri}' is missing its slot schema (language '{language}') |

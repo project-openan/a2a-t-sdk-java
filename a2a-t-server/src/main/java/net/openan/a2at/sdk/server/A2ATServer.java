@@ -24,37 +24,40 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import net.openan.a2at.sdk.core.model.A2ATConfig;
 import net.openan.a2at.sdk.core.model.FilledParamData;
 import net.openan.a2at.sdk.core.model.MetadataContent;
 import net.openan.a2at.sdk.core.model.PromptTemplate;
 import net.openan.a2at.sdk.core.model.TemplateUri;
+import net.openan.a2at.sdk.core.telemetry.TelemetryHook;
+import net.openan.a2at.sdk.core.telemetry.TelemetryOperation;
 import net.openan.a2at.sdk.core.validation.ContentValidator;
 import net.openan.a2at.sdk.negotiation.content.NegotiationAbortData;
 import net.openan.a2at.sdk.negotiation.content.NegotiationEndingData;
 import net.openan.a2at.sdk.negotiation.content.NegotiationProposeData;
 import net.openan.a2at.sdk.negotiation.generation.NegotiationContentService;
-import net.openan.a2at.sdk.negotiation.runtime.RoleBoundNegotiationOrchestrator;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationContext;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationStatus;
-import net.openan.a2at.sdk.negotiation.types.model.NegotiationType;
 import net.openan.a2at.sdk.prompt.resources.catalog.TemplateQueryService;
 import net.openan.a2at.sdk.server.assembly.DefaultA2ATServerBuilder;
 import net.openan.a2at.sdk.server.compliance.ServerPromptComplianceOrchestrator;
 import net.openan.a2at.sdk.server.model.PromptComplianceResult;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * High-level server facade for prompt compliance and negotiation APIs. The caller provides the `.env` file path
- * explicitly, typically after copying the repository `env.example`.
+ * High-level server facade for prompt compliance and negotiation APIs. Configuration is read from an optional `.env`
+ * file and same-named OS environment variables when no path is supplied, or from an explicit `.env` file overlaid on
+ * the environment.
  *
  * @since 2026-06
  */
 public final class A2ATServer {
 
-    private final ServerPromptComplianceOrchestrator promptComplianceOrchestrator;
+    private static final Logger LOGGER = LoggerFactory.getLogger(A2ATServer.class);
 
-    private final RoleBoundNegotiationOrchestrator negotiationOrchestrator;
+    private final ServerPromptComplianceOrchestrator promptComplianceOrchestrator;
 
     private final NegotiationContentService negotiationContentService;
 
@@ -66,25 +69,88 @@ public final class A2ATServer {
 
     private final ContentValidator authContentValidator;
 
+    private final TelemetryHook hook;
+
     /**
-     * Creates a server facade from one user-supplied `.env` path.
+     * Creates a server facade from the optional default `.env` file and OS environment variables without telemetry
+     * observation. A missing default file is allowed.
+     */
+    public A2ATServer() {
+        this(null, null);
+    }
+
+    /**
+     * Creates a server facade from the optional default `.env` file and OS environment variables with telemetry
+     * observation. A missing default file is allowed.
      *
-     * @param envPath user-supplied `.env` file path
+     * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
+     */
+    public A2ATServer(@Nullable TelemetryHook hook) {
+        this(null, hook);
+    }
+
+    /**
+     * Creates a server facade from one user-supplied {@code .env} path and OS environment variables without telemetry
+     * observation. File values take precedence and the explicit file must exist.
+     *
+     * @param envPath user-supplied {@code .env} file path
      */
     public A2ATServer(Path envPath) {
-        Path resolvedEnvPath = envPath.toAbsolutePath().normalize();
-        A2ATConfig config =
-                A2ATConfig.resolvePromptResourceLocalRootDir(A2ATConfig.load(resolvedEnvPath), resolvedEnvPath);
+        this(envPath, null);
+    }
+
+    /**
+     * Creates a server facade from one user-supplied {@code .env} path and OS environment variables with an optional
+     * telemetry hook observing every facade operation. File values, including explicit empty values, take precedence.
+     *
+     * @param envPath user-supplied {@code .env} file path, or {@code null} to use the optional default `.env`
+     * @param hook telemetry hook receiving the SDK operation events; {@code null} disables observation
+     */
+    public A2ATServer(@Nullable Path envPath, @Nullable TelemetryHook hook) {
+        boolean useDefaultPath = envPath == null;
+        Path resolvedEnvPath = useDefaultPath
+                ? A2ATConfig.defaultEnvPath()
+                : Objects.requireNonNull(envPath, "envPath").toAbsolutePath().normalize();
+        A2ATConfig loadedConfig = useDefaultPath ? A2ATConfig.load() : A2ATConfig.load(resolvedEnvPath);
+        A2ATConfig config = A2ATConfig.resolvePromptResourceLocalRootDir(loadedConfig, resolvedEnvPath);
         DefaultA2ATServerBuilder builder =
                 DefaultA2ATServerBuilder.builder().envPath(resolvedEnvPath).config(config);
+        this.hook = hook == null ? TelemetryHook.NO_OP : hook;
         this.promptComplianceOrchestrator = builder.buildPromptComplianceOrchestrator();
-        this.negotiationOrchestrator = builder.buildNegotiationOrchestrator();
         this.negotiationContentService =
                 new NegotiationContentService(builder.buildNegotiationGenerationOrchestrator());
         this.templateQueryService = builder.buildTemplateQueryService();
         this.taskContentValidator = builder.buildTaskContentValidator();
         this.notificationContentValidator = builder.buildNotificationContentValidator();
         this.authContentValidator = builder.buildAuthContentValidator();
+    }
+
+    private <T> T observed(String method, Supplier<T> action) {
+        TelemetryOperation started;
+        try {
+            started = hook.startSdkOperation("server", method);
+        } catch (RuntimeException error) {
+            LOGGER.warn("a2at: startSdkOperation failed; telemetry disabled for this call", error);
+            started = TelemetryOperation.NO_OP;
+        }
+        try (TelemetryOperation operation = started) {
+            try {
+                T result = action.get();
+                try {
+                    operation.markSuccess();
+                } catch (RuntimeException callbackError) {
+                    LOGGER.warn("a2at: telemetry hook callback failed", callbackError);
+                }
+                return result;
+            } catch (RuntimeException error) {
+                try {
+                    operation.markError(error);
+                } catch (RuntimeException callbackError) {
+                    LOGGER.warn("a2at: telemetry hook callback failed", callbackError);
+                }
+                throw error;
+            }
+        }
     }
 
     /**
@@ -97,44 +163,7 @@ public final class A2ATServer {
      * @return compliance result containing only success state or failure details
      */
     public PromptComplianceResult checkTaskPrompt(@NonNull String processedPromptText) {
-        return promptComplianceOrchestrator.checkTaskPrompt(processedPromptText);
-    }
-
-    /**
-     * Starts a new negotiation payload for the requested negotiation type.
-     *
-     * @param type negotiation type to initiate
-     * @param contentText human-readable negotiation message
-     * @param facts structured facts attached to the payload
-     * @return transport payload representing the initial negotiation turn
-     */
-    public Map<String, Object> startNegotiation(
-            @NonNull NegotiationType type, @NonNull String contentText, @NonNull Map<String, Object> facts) {
-        return negotiationOrchestrator.startNegotiation(type, contentText, facts);
-    }
-
-    /**
-     * Processes a received negotiation message using its transport context payload.
-     *
-     * @param message received negotiation message
-     * @param context transport context payload associated with the message
-     * @return normalized payload describing the receive result
-     */
-    public Map<String, Object> receiveNegotiation(@NonNull String message, @NonNull Map<String, Object> context) {
-        return negotiationOrchestrator.receiveNegotiation(message, context);
-    }
-
-    /**
-     * Continues an existing negotiation with a locally stored context snapshot.
-     *
-     * @param context current negotiation context
-     * @param status next status to emit
-     * @param contentText continuation message content
-     * @return transport payload representing the next negotiation turn
-     */
-    public Map<String, Object> continueNegotiation(
-            @NonNull NegotiationContext context, @NonNull NegotiationStatus status, @NonNull String contentText) {
-        return negotiationOrchestrator.continueNegotiation(context, status, contentText);
+        return observed("checkTaskPrompt", () -> promptComplianceOrchestrator.checkTaskPrompt(processedPromptText));
     }
 
     /**
@@ -158,7 +187,9 @@ public final class A2ATServer {
      */
     public MetadataContent generateNegotiationProposePromptFromData(
             @NonNull NegotiationProposeData data, @NonNull String templateUri) {
-        return negotiationContentService.generateProposeFromData(data, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationProposePromptFromData",
+                () -> negotiationContentService.generateProposeFromData(data, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -182,7 +213,9 @@ public final class A2ATServer {
      */
     public MetadataContent generateNegotiationAcceptPromptFromData(
             @NonNull NegotiationEndingData data, @NonNull String templateUri) {
-        return negotiationContentService.generateAcceptFromData(data, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationAcceptPromptFromData",
+                () -> negotiationContentService.generateAcceptFromData(data, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -206,7 +239,9 @@ public final class A2ATServer {
      */
     public MetadataContent generateNegotiationRejectPromptFromData(
             @NonNull NegotiationEndingData data, @NonNull String templateUri) {
-        return negotiationContentService.generateRejectFromData(data, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationRejectPromptFromData",
+                () -> negotiationContentService.generateRejectFromData(data, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -228,7 +263,9 @@ public final class A2ATServer {
      */
     public MetadataContent generateNegotiationAbortPromptFromData(
             @NonNull NegotiationAbortData data, @NonNull String templateUri) {
-        return negotiationContentService.generateAbortFromData(data, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationAbortPromptFromData",
+                () -> negotiationContentService.generateAbortFromData(data, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -259,7 +296,9 @@ public final class A2ATServer {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        return negotiationContentService.generateProposeFromText(text, context, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationProposePromptFromText",
+                () -> negotiationContentService.generateProposeFromText(text, context, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -290,7 +329,9 @@ public final class A2ATServer {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        return negotiationContentService.generateAcceptFromText(text, context, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationAcceptPromptFromText",
+                () -> negotiationContentService.generateAcceptFromText(text, context, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -321,7 +362,9 @@ public final class A2ATServer {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        return negotiationContentService.generateRejectFromText(text, context, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationRejectPromptFromText",
+                () -> negotiationContentService.generateRejectFromText(text, context, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -350,7 +393,9 @@ public final class A2ATServer {
             @NonNull String text,
             net.openan.a2at.sdk.core.model.@NonNull NegotiationContext context,
             @NonNull String templateUri) {
-        return negotiationContentService.generateAbortFromText(text, context, parseTemplateUri(templateUri));
+        return observed(
+                "generateNegotiationAbortPromptFromText",
+                () -> negotiationContentService.generateAbortFromText(text, context, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -360,11 +405,14 @@ public final class A2ATServer {
      * templates of extensions added later are included automatically. Templates that exist nowhere for the language are
      * skipped and an empty list is returned when no template can be loaded at all.
      *
+     * <p>This is an SDK-internal query and not part of the public API; it carries no cross-version compatibility
+     * guarantee.
+     *
      * @return loadable templates of the configured language across all extensions, sorted by template URI; empty when
      *     none can be loaded
      */
-    public List<PromptTemplate> getPrompts() {
-        return templateQueryService.getPrompts();
+    private List<PromptTemplate> getPrompts() {
+        return observed("getPrompts", () -> templateQueryService.getPrompts());
     }
 
     /**
@@ -373,14 +421,17 @@ public final class A2ATServer {
      * <p>This query never throws for a well-formed template URI: a template that exists nowhere for the configured
      * language returns an empty result and logs an actionable warning.
      *
+     * <p>This is an SDK-internal query and not part of the public API; it carries no cross-version compatibility
+     * guarantee.
+     *
      * @param templateUri raw template URI string such as {@code Negotiation-T/target-negotiation/propose/v1} or
      *     {@code Task-T/network-layer/ran-energy-saving/v1}
      * @return the addressed template, or an empty result when the template does not exist for the configured language
      * @throws NullPointerException if the template URI is null
      * @throws IllegalArgumentException if the template URI is blank or malformed
      */
-    public Optional<PromptTemplate> getPrompt(@NonNull String templateUri) {
-        return templateQueryService.getPrompt(parseTemplateUri(templateUri));
+    private Optional<PromptTemplate> getPrompt(@NonNull String templateUri) {
+        return observed("getPrompt", () -> templateQueryService.getPrompt(parseTemplateUri(templateUri)));
     }
 
     /**
@@ -416,8 +467,10 @@ public final class A2ATServer {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        return negotiationContentService.validateProposePromptAndDataFilling(
-                prompt, context, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateProposePromptAndDataFilling",
+                () -> negotiationContentService.validateProposePromptAndDataFilling(
+                        prompt, context, schema, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -453,8 +506,10 @@ public final class A2ATServer {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        return negotiationContentService.validateAcceptPromptAndDataFilling(
-                prompt, context, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateAcceptPromptAndDataFilling",
+                () -> negotiationContentService.validateAcceptPromptAndDataFilling(
+                        prompt, context, schema, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -490,8 +545,10 @@ public final class A2ATServer {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        return negotiationContentService.validateRejectPromptAndDataFilling(
-                prompt, context, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateRejectPromptAndDataFilling",
+                () -> negotiationContentService.validateRejectPromptAndDataFilling(
+                        prompt, context, schema, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -527,8 +584,10 @@ public final class A2ATServer {
             net.openan.a2at.sdk.core.model.NegotiationContext context,
             @NonNull Map<String, Object> schema,
             @NonNull String templateUri) {
-        return negotiationContentService.validateAbortPromptAndDataFilling(
-                prompt, context, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateAbortPromptAndDataFilling",
+                () -> negotiationContentService.validateAbortPromptAndDataFilling(
+                        prompt, context, schema, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -552,7 +611,9 @@ public final class A2ATServer {
      */
     public FilledParamData validateTaskPromptAndDataFilling(
             @NonNull String prompt, @NonNull Map<String, Object> schema, @NonNull String templateUri) {
-        return taskContentValidator.validate(prompt, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateTaskPromptAndDataFilling",
+                () -> taskContentValidator.validate(prompt, schema, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -576,7 +637,9 @@ public final class A2ATServer {
      */
     public FilledParamData validateNotificationPromptAndDataFilling(
             @NonNull String prompt, @NonNull Map<String, Object> schema, @NonNull String templateUri) {
-        return notificationContentValidator.validate(prompt, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateNotificationPromptAndDataFilling",
+                () -> notificationContentValidator.validate(prompt, schema, parseTemplateUri(templateUri)));
     }
 
     /**
@@ -600,7 +663,9 @@ public final class A2ATServer {
      */
     public FilledParamData validateAuthPromptAndDataFilling(
             @NonNull String prompt, @NonNull Map<String, Object> schema, @NonNull String templateUri) {
-        return authContentValidator.validate(prompt, schema, parseTemplateUri(templateUri));
+        return observed(
+                "validateAuthPromptAndDataFilling",
+                () -> authContentValidator.validate(prompt, schema, parseTemplateUri(templateUri)));
     }
 
     private static TemplateUri parseTemplateUri(String templateUri) {

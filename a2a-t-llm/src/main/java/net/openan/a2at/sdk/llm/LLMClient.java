@@ -10,6 +10,11 @@ import java.util.Map;
  */
 public interface LLMClient {
 
+    /** Provider label used in catalogued invocation failures. Defaults to the implementation class name. */
+    default String provider() {
+        return getClass().getSimpleName();
+    }
+
     /**
      * Generates a structured response constrained by the provided JSON schema.
      *

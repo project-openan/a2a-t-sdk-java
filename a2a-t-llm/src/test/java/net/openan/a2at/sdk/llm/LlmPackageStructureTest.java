@@ -34,7 +34,8 @@ class LlmPackageStructureTest {
         Path root = llmRoot();
 
         assertEquals(List.of("providers"), topLevelDirectories(root));
-        assertEquals(List.of("OpenAIClient.java"), topLevelJavaFiles(root.resolve("providers")));
+        assertEquals(
+                List.of("ObservingHttpClient.java", "OpenAIClient.java"), topLevelJavaFiles(root.resolve("providers")));
     }
 
     @Test
