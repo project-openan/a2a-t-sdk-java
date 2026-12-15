@@ -39,6 +39,7 @@ import org.a2aproject.sdk.server.requesthandlers.RequestHandler;
 import org.a2aproject.sdk.server.tasks.BasePushNotificationSender;
 import org.a2aproject.sdk.server.tasks.InMemoryPushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.InMemoryTaskStore;
+import org.a2aproject.sdk.server.tasks.PushNotificationUrlValidator;
 
 /** Starts the A2A HTTP server for the private-line complaint negotiation sample. */
 public final class NegotiationServerMain {
@@ -59,20 +60,24 @@ public final class NegotiationServerMain {
         InMemoryQueueManager queueManager = new InMemoryQueueManager(taskStore, eventBus);
         InMemoryPushNotificationConfigStore notifications = new InMemoryPushNotificationConfigStore();
         MainEventBusProcessor processor = new MainEventBusProcessor(
-                eventBus, taskStore, new BasePushNotificationSender(notifications), queueManager);
+                eventBus,
+                taskStore,
+                new BasePushNotificationSender(notifications, PushNotificationUrlValidator.ALLOW_ALL),
+                queueManager);
         startProcessor(processor);
         ExecutorService executor = Executors.newFixedThreadPool(2);
-        RequestHandler handler = DefaultRequestHandler.create(
-                new NegotiationAgentExecutor(
+        RequestHandler handler = DefaultRequestHandler.builder()
+                .agentExecutor(new NegotiationAgentExecutor(
                         a2atServer,
                         NegotiationScenarioLoader.load(),
-                        NegotiationDecision.fromEnvironment(System.getenv("A2AT_SAMPLE_NEGOTIATION_DECISION"))),
-                taskStore,
-                queueManager,
-                notifications,
-                processor,
-                executor,
-                executor);
+                        NegotiationDecision.fromEnvironment(System.getenv("A2AT_SAMPLE_NEGOTIATION_DECISION"))))
+                .taskStore(taskStore)
+                .queueManager(queueManager)
+                .pushConfigStore(notifications)
+                .mainEventBusProcessor(processor)
+                .executor(executor)
+                .eventConsumerExecutor(executor)
+                .build();
         try (EmbeddedA2AHttpServer ignored = EmbeddedA2AHttpServer.start(
                 host,
                 port,

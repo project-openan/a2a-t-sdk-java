@@ -250,7 +250,6 @@ public final class EmbeddedA2AHttpServer implements AutoCloseable {
             SendMessageRequest.Builder builder = SendMessageRequest.newBuilder();
             JsonFormat.parser().merge(requestBody, builder);
             var request = ProtoUtils.FromProto.messageSendParams(builder.build());
-            requestHandler.validateRequestedTask(request.message().taskId());
             Flow.Publisher<StreamingEventKind> publisher = requestHandler.onMessageSendStream(request, callContext);
             LOGGER.debug("[server] stream-publisher-created");
 
