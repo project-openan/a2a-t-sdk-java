@@ -94,6 +94,9 @@ public final class RegistryAgentCardMapper {
                                 "",
                                 stringValue(serverInterface.get("protocolVersion"))))
                         .toList(),
+                List.of(),
+                null,
+                null,
                 List.of());
     }
 

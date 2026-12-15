@@ -50,6 +50,7 @@ import org.a2aproject.sdk.server.tasks.InMemoryPushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.InMemoryTaskStore;
 import org.a2aproject.sdk.server.tasks.PushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.PushNotificationSender;
+import org.a2aproject.sdk.server.tasks.PushNotificationUrlValidator;
 
 /**
  * Default runtime assembly for the server sample entrypoint.
@@ -111,7 +112,8 @@ public final class DefaultSampleServerRuntime implements SampleServerRuntime, A2
         MainEventBus mainEventBus = new MainEventBus();
         InMemoryQueueManager queueManager = new InMemoryQueueManager(taskStore, mainEventBus);
         PushNotificationConfigStore pushNotificationConfigStore = new InMemoryPushNotificationConfigStore();
-        PushNotificationSender pushNotificationSender = new BasePushNotificationSender(pushNotificationConfigStore);
+        PushNotificationSender pushNotificationSender =
+                new BasePushNotificationSender(pushNotificationConfigStore, PushNotificationUrlValidator.ALLOW_ALL);
         MainEventBusProcessor mainEventBusProcessor =
                 new MainEventBusProcessor(mainEventBus, taskStore, pushNotificationSender, queueManager);
         startMainEventBusProcessor(mainEventBusProcessor);
@@ -126,14 +128,15 @@ public final class DefaultSampleServerRuntime implements SampleServerRuntime, A2
                 },
                 buildMockIncidentArtifactData(),
                 logSink);
-        RequestHandler requestHandler = DefaultRequestHandler.create(
-                agentExecutor,
-                taskStore,
-                queueManager,
-                pushNotificationConfigStore,
-                mainEventBusProcessor,
-                sampleExecutor,
-                sampleExecutor);
+        RequestHandler requestHandler = DefaultRequestHandler.builder()
+                .agentExecutor(agentExecutor)
+                .taskStore(taskStore)
+                .queueManager(queueManager)
+                .pushConfigStore(pushNotificationConfigStore)
+                .mainEventBusProcessor(mainEventBusProcessor)
+                .executor(sampleExecutor)
+                .eventConsumerExecutor(sampleExecutor)
+                .build();
         return requestHandler;
     }
 

@@ -87,7 +87,7 @@ flowchart TD
 ## 1.2 Constraints and Limitations
 
 1. JDK 17+ is required, and the build tool must be Maven 3.8+.
-2. Full multi-agent protocol interaction development requires the A2A official Java SDK (a2a-java, `org.a2aproject.sdk`) as well, with a version no lower than `1.0.0.Beta1`.
+2. Prompt generation/validation only needs `a2a-t-client` or `a2a-t-server`; the official A2A SDK is not required. For full multi-agent protocol interaction, depend on the `a2a-t-client-with-a2a` / `a2a-t-server-with-a2a` aggregator instead, which pulls in the official A2A Java SDK (a2a-java, `org.a2aproject.sdk`) transitively — no separate declaration needed. A2A-T SDK `1.2.2` is verified against a2a-java `1.5.1.Final`; if you pin your own version, keep every `org.a2aproject.sdk` module on the same version (see [1.4.5 Dependency Versions and Conflict Troubleshooting](#145-dependency-versions-and-conflict-troubleshooting)).
 3. Prompt resources support two sources: `classpath` (default; loads the resources bundled in the `a2a-t-resources` jar) and `local_file` (local file resources); in `local_file` mode business content is local-first and falls back to the built-in copy when missing (overlay).
 4. The SDK is stateless: negotiation session state travels with the A2A-T metadata (`negotiationContext`) of each message and is not stored inside the SDK; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation` and the `negotiation/{handler,runtime,store,types}` packages) were deprecated since v1.1.0 and removed in v1.2.2.
 5. The A2A-T SDK does not provide an agent HTTP service framework, a registry center client, authentication, or key management capabilities; these must be integrated by the business system.
@@ -305,25 +305,16 @@ Business projects can use the BOM to manage A2A-T SDK versions uniformly:
 Client agent dependencies:
 
 ```xml
-<!-- A2A-T SDK -->
+<!-- A2A-T client + official A2A Java SDK in a single aggregator dependency -->
 <dependency>
     <groupId>net.openan.a2a-t.sdk</groupId>
-    <artifactId>a2a-t-client</artifactId>
-</dependency>
-
-<!-- A2A official Java SDK -->
-<dependency>
-    <groupId>org.a2aproject.sdk</groupId>
-    <artifactId>a2a-java-sdk-client</artifactId>
-    <version>1.0.0.Beta1</version>
-</dependency>
-<dependency>
-    <groupId>org.a2aproject.sdk</groupId>
-    <artifactId>a2a-java-sdk-client-transport-rest</artifactId>
-    <version>1.0.0.Beta1</version>
+    <artifactId>a2a-t-client-with-a2a</artifactId>
 </dependency>
 ```
 
+> - For prompt-only usage without A2A protocol interaction, use `a2a-t-client` instead; it does not pull in a2a-java.
+> - The a2a-java version is managed by the aggregator (`1.5.1.Final` for A2A-T `1.2.2`); do not declare versions for individual `org.a2aproject.sdk` modules unless you intentionally override them.
+>
 > In the samples of this guide, A2A requests are uniformly sent through the A2A official Java SDK (the `Client` + REST transport of a2a-java).
 >
 > Only AgentCard registration and discovery with the registry center uses the JDK built-in `HttpClient` and Jackson (the registry center is outside the scope of a2a-java capabilities; business systems may replace them with any HTTP client and JSON library such as OkHttp or Spring RestTemplate). To use Jackson on the client, add:
@@ -963,17 +954,10 @@ Steps such as installing dependencies and configuring the LLM can all reference 
 It is recommended that the server agent use the official a2a-java REST reference server (based on Quarkus, which automatically assembles the REST transport, task management, and event queues) to host A2A requests. Add the following dependencies:
 
 ```xml
-<!-- A2A-T SDK -->
+<!-- A2A-T server + official A2A REST reference server (Quarkus based) -->
 <dependency>
     <groupId>net.openan.a2a-t.sdk</groupId>
-    <artifactId>a2a-t-server</artifactId>
-</dependency>
-
-<!-- A2A official Java SDK: REST reference server (Quarkus based) -->
-<dependency>
-    <groupId>org.a2aproject.sdk</groupId>
-    <artifactId>a2a-java-sdk-reference-rest</artifactId>
-    <version>1.0.0.Beta1</version>
+    <artifactId>a2a-t-server-with-a2a</artifactId>
 </dependency>
 
 <!-- JSON serialization used for registry center interaction (replaceable with any JSON library) -->
@@ -1530,6 +1514,14 @@ After startup, the server will:
 > This example completes the task within a single `execute()` call (the task enters a terminal state after `complete()`): in `message:send` synchronous mode, the client gets the aggregated final Task in one HTTP response (intermediate states are persisted only on the server); in `message:stream` streaming mode, the client receives WORKING, artifact, and COMPLETED events frame by frame. For a long-running subscription-reporting task (looping `addArtifact` without calling `complete`), refer to the `subscribe_incident` use case in `a2a-t-sample`.
 >
 > This sample is hosted by the official a2a-java REST reference server (Quarkus). The `a2a-t-sample` module of this repository also provides a Quarkus-free embedded end-to-end sample (a real HTTP+JSON/REST streaming pipeline, plus negotiation and authorization scenarios); see [a2a-t-sample/README.zh-CN.md](../../a2a-t-sample/README.zh-CN.md).
+
+### 1.4.5 Dependency Versions and Conflict Troubleshooting
+
+1. Inspect the resolved versions with `mvn dependency:tree -Dincludes=org.a2aproject.sdk`; all modules should share one version.
+2. Maven resolves conflicts by "nearest wins": a version declared directly in your project usually overrides the one brought in transitively; the SDK does not correct it automatically.
+3. Mixed versions across client/transport/spec/server modules can cause `NoSuchMethodError` or `NoClassDefFoundError` at runtime. Fixes: drop your own a2a-java version declarations and use the aggregator's version; or import the official `a2a-java-sdk-bom` (`a2a-java-sdk-reference-bom` when using the Quarkus reference server) in `dependencyManagement`; or fall back to plain `a2a-t-client` / `a2a-t-server` and manage all a2a-java dependencies yourself.
+4. Recommended in CI: run the `dependency:tree` command above and fail on mixed versions, or enable the maven-enforcer-plugin `dependencyConvergence` rule.
+5. Gradle picks the highest version by default instead of nearest-wins; verify separately.
 
 ## 1.5 Loading Custom Templates
 

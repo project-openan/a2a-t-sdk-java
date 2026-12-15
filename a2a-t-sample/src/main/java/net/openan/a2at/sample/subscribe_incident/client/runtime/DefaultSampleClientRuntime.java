@@ -119,6 +119,9 @@ public final class DefaultSampleClientRuntime implements SampleClientRuntime, A2
                 List.of(),
                 null,
                 List.of(new AgentInterface("HTTP+JSON", agentBaseUrl, "", "1.0.0")),
+                List.of(),
+                null,
+                null,
                 List.of());
         try {
             return Client.builder(agentCard)

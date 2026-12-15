@@ -2,7 +2,7 @@
 
 `a2a-t-sample` 是 A2A-T Java SDK 的示例模块，包含客户端与服务端两个可直接运行的入口。
 
-当前示例基于 `a2a-java v1.0.0.Beta1` 运行真实的 A2A `HTTP+JSON/REST` 链路：
+当前示例通过 `a2a-t-client-with-a2a` / `a2a-t-server-with-a2a` 聚合依赖引入 `a2a-java v1.5.1.Final`，运行真实的 A2A `HTTP+JSON/REST` 链路：
 - `a2a-t-client` 仅用于生成结构化 prompt
 - `a2a-t-server` 仅用于校验结构化 prompt
 
