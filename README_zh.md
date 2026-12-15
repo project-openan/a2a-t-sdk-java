@@ -110,7 +110,7 @@ flowchart LR
 <dependency>
     <groupId>net.openan.a2a-t.sdk</groupId>
     <artifactId>a2a-t-client</artifactId>
-    <version>1.2.2</version>
+    <version>1.2.3</version>
 </dependency>
 ```
 
@@ -120,7 +120,7 @@ flowchart LR
 <dependency>
     <groupId>net.openan.a2a-t.sdk</groupId>
     <artifactId>a2a-t-client-with-a2a</artifactId>
-    <version>1.2.2</version>
+    <version>1.2.3</version>
 </dependency>
 ```
 

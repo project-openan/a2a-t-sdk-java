@@ -87,7 +87,7 @@ flowchart TD
 ## 1.2 Constraints and Limitations
 
 1. JDK 17+ is required, and the build tool must be Maven 3.8+.
-2. Prompt generation/validation only needs `a2a-t-client` or `a2a-t-server`; the official A2A SDK is not required. For full multi-agent protocol interaction, depend on the `a2a-t-client-with-a2a` / `a2a-t-server-with-a2a` aggregator instead, which pulls in the official A2A Java SDK (a2a-java, `org.a2aproject.sdk`) transitively — no separate declaration needed. A2A-T SDK `1.2.2` is verified against a2a-java `1.5.1.Final`; if you pin your own version, keep every `org.a2aproject.sdk` module on the same version (see [1.4.5 Dependency Versions and Conflict Troubleshooting](#145-dependency-versions-and-conflict-troubleshooting)).
+2. Prompt generation/validation only needs `a2a-t-client` or `a2a-t-server`; the official A2A SDK is not required. For full multi-agent protocol interaction, depend on the `a2a-t-client-with-a2a` / `a2a-t-server-with-a2a` aggregator instead, which pulls in the official A2A Java SDK (a2a-java, `org.a2aproject.sdk`) transitively — no separate declaration needed. A2A-T SDK `1.2.3` is verified against a2a-java `1.5.1.Final`; if you pin your own version, keep every `org.a2aproject.sdk` module on the same version (see [1.4.5 Dependency Versions and Conflict Troubleshooting](#145-dependency-versions-and-conflict-troubleshooting)).
 3. Prompt resources support two sources: `classpath` (default; loads the resources bundled in the `a2a-t-resources` jar) and `local_file` (local file resources); in `local_file` mode business content is local-first and falls back to the built-in copy when missing (overlay).
 4. The SDK is stateless: negotiation session state travels with the A2A-T metadata (`negotiationContext`) of each message and is not stored inside the SDK; the legacy state-machine negotiation APIs (`startNegotiation` / `receiveNegotiation` / `continueNegotiation` and the `negotiation/{handler,runtime,store,types}` packages) were deprecated since v1.1.0 and removed in v1.2.2.
 5. The A2A-T SDK does not provide an agent HTTP service framework, a registry center client, authentication, or key management capabilities; these must be integrated by the business system.
@@ -294,7 +294,7 @@ Business projects can use the BOM to manage A2A-T SDK versions uniformly:
         <dependency>
             <groupId>net.openan.a2a-t.sdk</groupId>
             <artifactId>a2a-t-bom</artifactId>
-            <version>1.2.2</version>
+            <version>1.2.3</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -313,7 +313,7 @@ Client agent dependencies:
 ```
 
 > - For prompt-only usage without A2A protocol interaction, use `a2a-t-client` instead; it does not pull in a2a-java.
-> - The a2a-java version is managed by the aggregator (`1.5.1.Final` for A2A-T `1.2.2`); do not declare versions for individual `org.a2aproject.sdk` modules unless you intentionally override them.
+> - The a2a-java version is managed by the aggregator (`1.5.1.Final` for A2A-T `1.2.3`); do not declare versions for individual `org.a2aproject.sdk` modules unless you intentionally override them.
 >
 > In the samples of this guide, A2A requests are uniformly sent through the A2A official Java SDK (the `Client` + REST transport of a2a-java).
 >
