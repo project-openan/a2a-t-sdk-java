@@ -53,6 +53,16 @@
             </dependency>
             <dependency>
                 <groupId>net.openan.a2a-t.sdk</groupId>
+                <artifactId>a2a-t-client-with-a2a</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.openan.a2a-t.sdk</groupId>
+                <artifactId>a2a-t-server-with-a2a</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.openan.a2a-t.sdk</groupId>
                 <artifactId>a2a-t-observability</artifactId>
                 <version>${project.version}</version>
             </dependency>

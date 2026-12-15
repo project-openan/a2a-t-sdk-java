@@ -83,6 +83,8 @@ The repository is organized as Maven multi-modules, with core code under each mo
 | `a2a-t-negotiation` | Negotiation content models, template-driven message generation, and validation |
 | `a2a-t-client` | Client facade providing task prompt generation and negotiation entry points (`A2ATClient`) |
 | `a2a-t-server` | Server facade providing A2A-T protocol message validation and negotiation entry points (`A2ATServer`) |
+| `a2a-t-client-with-a2a` | Source-free aggregator pulling in `a2a-t-client`, the a2a-java client, and its REST transport |
+| `a2a-t-server-with-a2a` | Source-free aggregator pulling in `a2a-t-server` and the a2a-java REST reference server |
 | `a2a-t-observability` | The observability module: OpenTelemetry setup, SDK call records, LLM token and negotiation round metrics, the manual span API, and structured logs |
 | `a2a-t-observability-a2a` | Protocol-level observability decorators for a2a-java: transport, request handler, agent executor, and push sender wrappers, plus W3C traceparent propagation |
 | `a2a-t-corpus` | Accuracy verification corpus (pure test module): data-driven workflow cases executed against a real LLM; excluded from packaging and CI |
@@ -99,6 +101,30 @@ Each module's `src/test/java` mirrors the main package structure, covering negot
 | JDK | `>=17` |
 | Build tool | Maven (no wrapper is bundled; install it locally) |
 | LLM | Optional. Without an API key, samples automatically fall back to the built-in mock LLM and run with zero external dependencies |
+
+### Install Dependencies On Demand
+
+For prompt generation/validation only, use the regular module; it does not pull in a2a-java:
+
+```xml
+<dependency>
+    <groupId>net.openan.a2a-t.sdk</groupId>
+    <artifactId>a2a-t-client</artifactId>
+    <version>1.2.3</version>
+</dependency>
+```
+
+For full A2A protocol interaction, switch the artifactId to the aggregator to pull in both A2A-T SDK and a2a-java `1.5.1.Final`, without separate A2A dependency declarations:
+
+```xml
+<dependency>
+    <groupId>net.openan.a2a-t.sdk</groupId>
+    <artifactId>a2a-t-client-with-a2a</artifactId>
+    <version>1.2.3</version>
+</dependency>
+```
+
+Use `a2a-t-server` or `a2a-t-server-with-a2a` on the server side. The aggregators contain no source code and only assemble dependencies. See the [Developer Guide](docs/en/developer_guide.md) for version-conflict troubleshooting.
 
 ### Run the First Demo in Three Steps
 

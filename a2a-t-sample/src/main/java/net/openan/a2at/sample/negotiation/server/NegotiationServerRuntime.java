@@ -42,6 +42,7 @@ import org.a2aproject.sdk.server.tasks.InMemoryPushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.InMemoryTaskStore;
 import org.a2aproject.sdk.server.tasks.PushNotificationConfigStore;
 import org.a2aproject.sdk.server.tasks.PushNotificationSender;
+import org.a2aproject.sdk.server.tasks.PushNotificationUrlValidator;
 import org.a2aproject.sdk.spec.AgentCapabilities;
 import org.a2aproject.sdk.spec.AgentCard;
 import org.a2aproject.sdk.spec.AgentInterface;
@@ -131,6 +132,9 @@ public final class NegotiationServerRuntime implements AutoCloseable {
                 List.of(),
                 null,
                 List.of(agentInterface),
+                List.of(),
+                null,
+                null,
                 List.of());
     }
 
@@ -139,19 +143,21 @@ public final class NegotiationServerRuntime implements AutoCloseable {
         MainEventBus mainEventBus = new MainEventBus();
         InMemoryQueueManager queueManager = new InMemoryQueueManager(taskStore, mainEventBus);
         PushNotificationConfigStore pushNotificationConfigStore = new InMemoryPushNotificationConfigStore();
-        PushNotificationSender pushNotificationSender = new BasePushNotificationSender(pushNotificationConfigStore);
+        PushNotificationSender pushNotificationSender =
+                new BasePushNotificationSender(pushNotificationConfigStore, PushNotificationUrlValidator.ALLOW_ALL);
         MainEventBusProcessor mainEventBusProcessor =
                 new MainEventBusProcessor(mainEventBus, taskStore, pushNotificationSender, queueManager);
         startMainEventBusProcessor(mainEventBusProcessor);
         AgentExecutor agentExecutor = new NegotiationAgentExecutor(server, strategy, logSink);
-        return DefaultRequestHandler.create(
-                agentExecutor,
-                taskStore,
-                queueManager,
-                pushNotificationConfigStore,
-                mainEventBusProcessor,
-                executor,
-                executor);
+        return DefaultRequestHandler.builder()
+                .agentExecutor(agentExecutor)
+                .taskStore(taskStore)
+                .queueManager(queueManager)
+                .pushConfigStore(pushNotificationConfigStore)
+                .mainEventBusProcessor(mainEventBusProcessor)
+                .executor(executor)
+                .eventConsumerExecutor(executor)
+                .build();
     }
 
     @Override

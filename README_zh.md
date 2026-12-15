@@ -83,6 +83,8 @@ flowchart LR
 | `a2a-t-negotiation` | 协商内容模型、模板驱动的报文生成与校验 |
 | `a2a-t-client` | 客户端封装，提供任务提示词生成与协商入口（`A2ATClient`） |
 | `a2a-t-server` | 服务端封装，提供 A2A-T 协议报文的校验与协商入口（`A2ATServer`） |
+| `a2a-t-client-with-a2a` | 无源码聚合模块：同时引入 `a2a-t-client`、a2a-java 客户端与 REST 传输 |
+| `a2a-t-server-with-a2a` | 无源码聚合模块：同时引入 `a2a-t-server` 与 a2a-java REST 参考服务端 |
 | `a2a-t-observability` | 可观测性模块：OpenTelemetry 初始化、SDK 调用记录、LLM token 与协商轮数指标、手动 span API 与结构化日志 |
 | `a2a-t-observability-a2a` | 面向 a2a-java 的协议级可观测装饰器：传输层、请求处理、Agent 执行器与推送发送器包装，以及 W3C traceparent 传播 |
 | `a2a-t-corpus` | 准确性验证语料（纯测试模块）：数据驱动工作流用例，需配置真实 LLM 执行；不参与打包与 CI |
@@ -99,6 +101,30 @@ flowchart LR
 | JDK | `>=17` |
 | 构建工具 | Maven（仓库未内置 wrapper，需本地安装） |
 | LLM | 可选。未配置 API Key 时示例自动降级为内置 Mock LLM，零外部依赖即可跑通 |
+
+### 按需引入依赖
+
+仅使用提示词生成、校验等 A2A-T 能力时，引用普通模块，不会引入 a2a-java：
+
+```xml
+<dependency>
+    <groupId>net.openan.a2a-t.sdk</groupId>
+    <artifactId>a2a-t-client</artifactId>
+    <version>1.2.3</version>
+</dependency>
+```
+
+需要完整 A2A 协议交互时，只需把 artifactId 换成聚合模块，即可同时引入 A2A-T SDK 和 a2a-java `1.5.1.Final`，无需单独声明 A2A 依赖：
+
+```xml
+<dependency>
+    <groupId>net.openan.a2a-t.sdk</groupId>
+    <artifactId>a2a-t-client-with-a2a</artifactId>
+    <version>1.2.3</version>
+</dependency>
+```
+
+服务端对应使用 `a2a-t-server` 或 `a2a-t-server-with-a2a`。两个聚合模块不含源码，只提供依赖聚合；版本冲突排查见[开发指南](docs/zh/开发指南.md)。
 
 ### 三步跑通首个 Demo
 

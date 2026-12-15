@@ -21,6 +21,8 @@
         <module>a2a-t-negotiation</module>
         <module>a2a-t-client</module>
         <module>a2a-t-server</module>
+        <module>a2a-t-client-with-a2a</module>
+        <module>a2a-t-server-with-a2a</module>
         <module>a2a-t-observability</module>
         <module>a2a-t-observability-a2a</module>
         <module>a2a-t-corpus</module>
@@ -28,7 +30,7 @@
     </modules>
 
     <properties>
-        <revision>1.2.2</revision>
+        <revision>1.2.3</revision>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.source.plugin.version>3.3.1</maven.source.plugin.version>
