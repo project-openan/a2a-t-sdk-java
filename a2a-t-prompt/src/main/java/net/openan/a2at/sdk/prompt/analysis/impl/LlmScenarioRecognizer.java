@@ -24,10 +24,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import net.openan.a2at.sdk.core.exception.A2ATError;
 import net.openan.a2at.sdk.core.json.JacksonJsonValueParser;
 import net.openan.a2at.sdk.core.json.JsonValueParser;
 import net.openan.a2at.sdk.core.model.PromptMessage;
 import net.openan.a2at.sdk.llm.LLMClient;
+import net.openan.a2at.sdk.llm.LLMError;
+import net.openan.a2at.sdk.llm.LLMRuntimeError;
 import net.openan.a2at.sdk.prompt.analysis.exception.ScenarioRecognitionException;
 import net.openan.a2at.sdk.prompt.analysis.model.ScenarioRecognitionResult;
 import net.openan.a2at.sdk.prompt.resources.model.ScenarioDefinition;
@@ -71,17 +74,30 @@ public final class LlmScenarioRecognizer implements ScenarioRecognizer {
      * @param systemPrompt system prompt for recognition
      * @param userPrompt user prompt for recognition
      * @return recognition result
+     * @throws LLMRuntimeError if the LLM response is empty or is not a JSON object, so callers report it as an invalid
+     *     LLM response rather than failing with a parser exception
      */
     @Override
     public ScenarioRecognitionResult recognize(
             String normalizedInput, List<ScenarioDefinition> scenarios, String systemPrompt, String userPrompt) {
-        Map<String, Object> payload = parser.parseObject(llmClient
+        String content = llmClient
                 .structured(
                         toStructuredMessages(buildMessages(normalizedInput, scenarios, systemPrompt, userPrompt)),
                         schema(),
                         null,
                         null)
-                .content());
+                .content();
+        if (content == null || content.isBlank()) {
+            throw new LLMRuntimeError("Scenario recognition returned empty content.");
+        }
+        Map<String, Object> payload;
+        try {
+            payload = parser.parseObject(content);
+        } catch (LLMError error) {
+            throw error;
+        } catch (A2ATError error) {
+            throw new LLMRuntimeError("Scenario recognition returned invalid JSON.", error);
+        }
 
         boolean matched = Boolean.TRUE.equals(payload.get("matched"));
         Optional<String> scenarioCode = optionalString(payload.get("scenario_code"), "scenario_code");

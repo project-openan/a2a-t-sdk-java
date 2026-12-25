@@ -38,7 +38,10 @@ import net.openan.a2at.sdk.core.model.MetadataContent;
 import net.openan.a2at.sdk.core.model.SlotValidationError;
 import net.openan.a2at.sdk.core.model.StandardTemplates;
 import net.openan.a2at.sdk.core.model.TemplateUri;
+import net.openan.a2at.sdk.llm.LLMClient;
+import net.openan.a2at.sdk.llm.LLMResponse;
 import net.openan.a2at.sdk.llm.LLMRuntimeError;
+import net.openan.a2at.sdk.prompt.analysis.impl.LlmScenarioRecognizer;
 import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.impl.ScenarioRecognizer;
 import net.openan.a2at.sdk.prompt.analysis.model.ScenarioRecognitionResult;
@@ -51,6 +54,8 @@ import net.openan.a2at.sdk.prompt.resources.model.PromptSlotSchema;
 import net.openan.a2at.sdk.prompt.resources.model.ScenarioDefinition;
 import net.openan.a2at.sdk.prompt.taskrendering.TaskPromptRenderer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DefaultClientPromptGenerationOrchestratorTest {
 
@@ -188,6 +193,33 @@ class DefaultClientPromptGenerationOrchestratorTest {
         assertNotNull(result.failure());
         assertEquals("template.load_failed", result.failure().code());
         assertEquals("generation", result.failure().stage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "not json"})
+    void generateTaskPromptReportsEmptyOrInvalidRecognitionContentAsInvalidLlmResponse(String content) {
+        // Before the recognizer guard, the parser's A2ATError escaped generateTaskPrompt instead of becoming a failure.
+        LLMClient llmClient = new LLMClient() {
+            @Override
+            public LLMResponse structured(
+                    List<Map<String, String>> messages,
+                    Map<String, Object> jsonSchema,
+                    Double temperature,
+                    Integer maxTokens) {
+                return new LLMResponse(content, "test-model", Map.of(), Map.of());
+            }
+        };
+        DefaultClientPromptGenerationOrchestrator orchestrator = newTemplateUriOrchestrator(
+                new LlmScenarioRecognizer(llmClient),
+                new FakeTemplateLoader("Site: {site}"),
+                new FakeSlotValueExtractor(Map.of("site", "Site A")));
+
+        PromptGenerationResult result = orchestrator.generateTaskPrompt("Analyze Site A.");
+
+        assertFalse(result.success());
+        assertEquals("llm.response_invalid", result.failure().code());
+        assertEquals("generation", result.failure().stage());
+        assertTrue(result.failure().message().contains("scenario recognition"), result.failure().message());
     }
 
     private static DefaultClientPromptGenerationOrchestrator newTemplateUriOrchestrator(
