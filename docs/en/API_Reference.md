@@ -1615,7 +1615,7 @@ On failure (`success()` is `false`; no exception is thrown, the failure payload 
 
 | Field | Type | Description |
 | ---- | ---- | ---- |
-| code | String | Machine-readable error code from the error-code list: `scenario.not_matched` (message parsing/scenario recognition failure), `template.not_found` (template missing), slot-domain codes such as `slot.not_provided` (missing required value), `slot.constraint_violated` (out-of-range value) and `slot.rule_violation` (other slot rule violations), `input.text_too_long` (input length guard) |
+| code | String | Machine-readable error code from the error-code list: `scenario.not_matched` (no matching scenario), `llm.response_invalid` (the LLM reply is invalid, retryable), `template.not_found` (template missing), slot-domain codes such as `slot.not_provided` (missing required value), `slot.constraint_violated` (out-of-range value) and `slot.rule_violation` (other slot rule violations), `input.text_too_long` (input length guard) |
 | message | String | Human-readable failure description |
 | stage | String | Stage where the failure occurred: `input_gate` (input length guard), `prompt_parse` (message parsing), `generation` (template loading), `slot_validation` (slot validation) |
 

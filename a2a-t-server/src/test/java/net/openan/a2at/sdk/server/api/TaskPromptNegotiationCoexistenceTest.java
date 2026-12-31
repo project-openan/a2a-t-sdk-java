@@ -82,7 +82,7 @@ class TaskPromptNegotiationCoexistenceTest {
         PromptComplianceResult complianceResult = server.checkTaskPrompt(TASK_T_MESSAGE);
 
         assertFalse(complianceResult.success());
-        assertEquals("scenario.not_matched", complianceResult.failure().code());
+        assertEquals("llm.response_invalid", complianceResult.failure().code());
         assertEquals("prompt_parse", complianceResult.failure().stage());
 
         NegotiationParamExtractionException negotiationFailure = assertThrows(
