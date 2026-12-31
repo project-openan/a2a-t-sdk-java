@@ -32,10 +32,14 @@ import java.util.Map;
 import net.openan.a2at.sdk.core.json.JsonValueParser;
 import net.openan.a2at.sdk.llm.LLMClient;
 import net.openan.a2at.sdk.llm.LLMResponse;
+import net.openan.a2at.sdk.llm.LLMRuntimeError;
 import net.openan.a2at.sdk.prompt.analysis.exception.ScenarioRecognitionException;
 import net.openan.a2at.sdk.prompt.analysis.model.ScenarioRecognitionResult;
 import net.openan.a2at.sdk.prompt.resources.model.ScenarioDefinition;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LlmScenarioRecognizerTest {
 
@@ -171,6 +175,37 @@ class LlmScenarioRecognizerTest {
                                 "ran-energy-saving", "Energy Saving", "Energy analysis", "Analyze site power")),
                         "Identify the best matching scenario.",
                         "Choose from the provided scenario list."));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "   "})
+    void recognizeReportsEmptyContentAsLlmRuntimeError(String content) {
+        LlmScenarioRecognizer recognizer = new LlmScenarioRecognizer(new RecordingClient(content));
+
+        LLMRuntimeError error = assertThrows(LLMRuntimeError.class, () -> recognizeEnergyScenario(recognizer));
+
+        assertEquals("Scenario recognition returned empty content.", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not json", "[1, 2]", "{\"matched\": tru"})
+    void recognizeReportsUnparsableContentAsLlmRuntimeError(String content) {
+        LlmScenarioRecognizer recognizer = new LlmScenarioRecognizer(new RecordingClient(content));
+
+        LLMRuntimeError error = assertThrows(LLMRuntimeError.class, () -> recognizeEnergyScenario(recognizer));
+
+        assertEquals("Scenario recognition returned invalid JSON.", error.getMessage());
+        assertNotNull(error.getCause());
+    }
+
+    private static ScenarioRecognitionResult recognizeEnergyScenario(LlmScenarioRecognizer recognizer) {
+        return recognizer.recognize(
+                "Analyze site A energy usage.",
+                List.of(new ScenarioDefinition(
+                        "ran-energy-saving", "Energy Saving", "Energy analysis", "Analyze site power")),
+                "Identify the best matching scenario.",
+                "Choose from the provided scenario list.");
     }
 
     private static final class RecordingClient implements LLMClient {
