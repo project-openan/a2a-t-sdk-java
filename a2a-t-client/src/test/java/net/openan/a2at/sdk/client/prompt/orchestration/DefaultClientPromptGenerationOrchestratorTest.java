@@ -196,9 +196,18 @@ class DefaultClientPromptGenerationOrchestratorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "not json"})
-    void generateTaskPromptReportsEmptyOrInvalidRecognitionContentAsInvalidLlmResponse(String content) {
-        // Before the recognizer guard, the parser's A2ATError escaped generateTaskPrompt instead of becoming a failure.
+    @ValueSource(
+            strings = {
+                "",
+                "not json",
+                "{}",
+                "{\"matched\":\"yes\",\"scenario_code\":null,\"error_message\":null}",
+                "{\"matched\":true,\"scenario_code\":null,\"error_message\":null}",
+                "{\"matched\":true,\"scenario_code\":42,\"error_message\":null}",
+                "{\"matched\":false,\"scenario_code\":\"site-analysis\",\"error_message\":null}",
+                "{\"matched\":false,\"scenario_code\":null,\"error_message\":42}"
+            })
+    void generateTaskPromptReportsInvalidRecognitionReplyAsInvalidLlmResponse(String content) {
         LLMClient llmClient = new LLMClient() {
             @Override
             public LLMResponse structured(

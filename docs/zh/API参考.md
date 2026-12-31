@@ -1606,7 +1606,7 @@ if (result.success()) {
 
 | 字段 | 类型 | 说明 |
 | ---- | ---- | ---- |
-| code | String | 机器可读错误码，取值来自错误码列表：`scenario.not_matched`（报文解析/场景识别失败）、`template.not_found`（模板缺失）、槽位域码如 `slot.not_provided`（必填缺失）、`slot.constraint_violated`（取值越界）、`slot.rule_violation`（其它槽位规则违规）、`input.text_too_long`（输入长度防护） |
+| code | String | 机器可读错误码，取值来自错误码列表：`scenario.not_matched`（场景识别未命中）、`llm.response_invalid`（LLM 返回内容不符合要求，可重试）、`template.not_found`（模板缺失）、槽位域码如 `slot.not_provided`（必填缺失）、`slot.constraint_violated`（取值越界）、`slot.rule_violation`（其它槽位规则违规）、`input.text_too_long`（输入长度防护） |
 | message | String | 人类可读的失败描述 |
 | stage | String | 失败发生的阶段：`input_gate`（输入长度防护）、`prompt_parse`（报文解析）、`generation`（模板加载）、`slot_validation`（槽位校验） |
 

@@ -76,6 +76,8 @@ public final class LlmScenarioRecognizer implements ScenarioRecognizer {
      * @return recognition result
      * @throws LLMRuntimeError if the LLM response is empty or is not a JSON object, so callers report it as an invalid
      *     LLM response rather than failing with a parser exception
+     * @throws ScenarioRecognitionException if a field of the response is missing, has the wrong type or contradicts the
+     *     {@code matched} flag
      */
     @Override
     public ScenarioRecognitionResult recognize(
@@ -99,7 +101,10 @@ public final class LlmScenarioRecognizer implements ScenarioRecognizer {
             throw new LLMRuntimeError("Scenario recognition returned invalid JSON.", error);
         }
 
-        boolean matched = Boolean.TRUE.equals(payload.get("matched"));
+        // A reply without a boolean flag says nothing about the scenario, so it must not pass as "no match".
+        if (!(payload.get("matched") instanceof Boolean matched)) {
+            throw new ScenarioRecognitionException("Scenario recognition field must be a boolean: matched");
+        }
         Optional<String> scenarioCode = optionalString(payload.get("scenario_code"), "scenario_code");
         Optional<String> errorMessage = optionalString(payload.get("error_message"), "error_message");
 

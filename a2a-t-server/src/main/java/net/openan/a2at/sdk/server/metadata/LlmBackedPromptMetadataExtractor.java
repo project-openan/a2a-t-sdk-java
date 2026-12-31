@@ -26,6 +26,7 @@ import java.util.Optional;
 import net.openan.a2at.sdk.core.exception.A2ATError;
 import net.openan.a2at.sdk.core.exception.ErrorCatalog;
 import net.openan.a2at.sdk.core.exception.ResourceNotFoundException;
+import net.openan.a2at.sdk.llm.LLMError;
 import net.openan.a2at.sdk.prompt.analysis.exception.ScenarioRecognitionException;
 import net.openan.a2at.sdk.prompt.analysis.impl.PromptSlotValueExtractor;
 import net.openan.a2at.sdk.prompt.analysis.impl.ScenarioRecognizer;
@@ -54,6 +55,8 @@ public final class LlmBackedPromptMetadataExtractor implements ServerPromptMetad
 
     /** Default reason rendered into {@code scenario.not_matched} when the recognizer reports none. */
     private static final String DEFAULT_SCENARIO_REASON = "scenario recognition failed";
+
+    private static final String SCENARIO_RECOGNITION_STAGE = "prompt_parse";
 
     private static final String SLOT_EXTRACTION_STAGE = "slot_extraction";
 
@@ -149,14 +152,31 @@ public final class LlmBackedPromptMetadataExtractor implements ServerPromptMetad
             }
             return result;
         } catch (ScenarioRecognitionException error) {
-            throw scenarioNotMatched(error.getMessage());
+            throw invalidScenarioReply(error);
+        } catch (LLMError error) {
+            if (isResponseContractViolation(error)) {
+                throw invalidScenarioReply(error);
+            }
+            throw error;
         }
+    }
+
+    private PromptComplianceCheckException invalidScenarioReply(RuntimeException error) {
+        return new PromptComplianceCheckException(
+                ErrorCatalog.LLM_RESPONSE_INVALID,
+                language,
+                Map.of("step", "scenario recognition"),
+                SCENARIO_RECOGNITION_STAGE,
+                error);
     }
 
     private PromptComplianceCheckException scenarioNotMatched(String reason) {
         String effectiveReason = reason == null || reason.isBlank() ? DEFAULT_SCENARIO_REASON : reason;
         return new PromptComplianceCheckException(
-                ErrorCatalog.SCENARIO_NOT_MATCHED, language, Map.of("reason", effectiveReason), "prompt_parse");
+                ErrorCatalog.SCENARIO_NOT_MATCHED,
+                language,
+                Map.of("reason", effectiveReason),
+                SCENARIO_RECOGNITION_STAGE);
     }
 
     private String loadTemplate(String scenarioCode) {

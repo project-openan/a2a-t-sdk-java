@@ -126,21 +126,24 @@ class LlmScenarioRecognizerTest {
         assertEquals("No scenario matched.", result.errorMessage());
     }
 
-    @Test
-    void recognizeTreatsNonBooleanMatchedAsUnmatched() {
-        LLMClient llmClient = new RecordingClient(
-                "{\"matched\":\"yes\",\"scenario_code\":null,\"error_message\":\"Ambiguous\"}");
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "{\"matched\":null,\"scenario_code\":null,\"error_message\":\"Ambiguous\"}",
+                "{\"matched\":\"yes\",\"scenario_code\":null,\"error_message\":\"Ambiguous\"}"
+            })
+    void recognizeRejectsMissingOrNonBooleanMatched(String content) {
+        LlmScenarioRecognizer recognizer = new LlmScenarioRecognizer(new RecordingClient(content));
 
-        LlmScenarioRecognizer recognizer = new LlmScenarioRecognizer(llmClient);
-        ScenarioRecognitionResult result = recognizer.recognize(
-                "Ambiguous input.",
-                List.of(new ScenarioDefinition(
-                        "ran-energy-saving", "Energy Saving", "Energy analysis", "Analyze site power")),
-                "Identify the best matching scenario.",
-                "Choose from the provided scenario list.");
-
-        assertFalse(result.matched());
-        assertEquals("Ambiguous", result.errorMessage());
+        assertThrows(
+                ScenarioRecognitionException.class,
+                () -> recognizer.recognize(
+                        "Ambiguous input.",
+                        List.of(new ScenarioDefinition(
+                                "ran-energy-saving", "Energy Saving", "Energy analysis", "Analyze site power")),
+                        "Identify the best matching scenario.",
+                        "Choose from the provided scenario list."));
     }
 
     @Test

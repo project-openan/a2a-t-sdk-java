@@ -24,6 +24,8 @@ import net.openan.a2at.sdk.prompt.resources.model.ScenarioDefinition;
 import net.openan.a2at.sdk.server.exception.PromptComplianceCheckException;
 import net.openan.a2at.sdk.server.model.ProcessedPromptMetadata;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LlmBackedPromptMetadataExtractorTest {
 
@@ -101,6 +103,38 @@ class LlmBackedPromptMetadataExtractorTest {
 
         assertEquals("scenario.not_matched", error.getCode());
         assertEquals("prompt_parse", error.getStage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "",
+                "not json",
+                "{}",
+                "{\"matched\":\"yes\",\"scenario_code\":null,\"error_message\":null}",
+                "{\"matched\":true,\"scenario_code\":null,\"error_message\":null}",
+                "{\"matched\":true,\"scenario_code\":42,\"error_message\":null}",
+                "{\"matched\":false,\"scenario_code\":\"subscribe-incident\",\"error_message\":null}",
+                "{\"matched\":false,\"scenario_code\":null,\"error_message\":42}"
+            })
+    void extractReportsInvalidRecognitionReplyAsInvalidLlmResponse(String content) {
+        LlmBackedPromptMetadataExtractor extractor = new LlmBackedPromptMetadataExtractor(
+                new LlmScenarioRecognizer(new RecordingClient(content)),
+                List.of(new ScenarioDefinition(
+                        "subscribe-incident", "Incident subscription", "Subscribe incident", "Subscribe Incident")),
+                "zh-CN",
+                "Identify scenario.",
+                "Choose scenario.",
+                (scenarioCode, language) -> "",
+                (scenarioCode, language) -> new PromptSlotSchema(scenarioCode, List.of()),
+                (userInput, scenarioCode, language) -> new StructuredSlotExtractionResult(Map.of(), List.of()));
+
+        PromptComplianceCheckException error =
+                assertThrows(PromptComplianceCheckException.class, () -> extractor.extract("unknown prompt"));
+
+        assertEquals("llm.response_invalid", error.getCode());
+        assertEquals("prompt_parse", error.getStage());
+        assertEquals(Map.of("step", "scenario recognition"), error.getFacts());
     }
 
     @Test

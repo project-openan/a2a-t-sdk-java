@@ -192,7 +192,8 @@ public final class DefaultClientPromptGenerationOrchestrator implements ClientPr
             return failure(
                     ErrorCatalog.TEMPLATE_LOAD_FAILED, Map.of("resource_path", error.resourcePath()), "generation");
         } catch (ScenarioRecognitionException error) {
-            return failure(ErrorCatalog.SCENARIO_NOT_MATCHED, Map.of("reason", error.getMessage()), "scenario");
+            // The reply is not valid, so it does not say that no scenario matched.
+            return failure(ErrorCatalog.LLM_RESPONSE_INVALID, Map.of("step", STEP_SCENARIO_RECOGNITION), "generation");
         } catch (LLMError error) {
             return PromptGenerationResult.failure(llmFailure(error, STEP_SCENARIO_RECOGNITION));
         }
